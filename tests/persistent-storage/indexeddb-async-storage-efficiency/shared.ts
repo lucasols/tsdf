@@ -435,22 +435,17 @@ type DocumentState = { name: string; value: number };
 
 export function createDocumentEnv(options: {
   serverData?: DocumentState;
-  /**
-   * `false` for pages that don't persist, like public share links. A function
-   * for a key that changes, like a login.
-   */
-  sessionKey?: string | false | (() => string | false);
+  /** `false` for pages that don't persist, like public share links. */
+  sessionKey?: string | false;
   storeName: string;
   testScenario?: DocumentStoreTestScenario<DocumentState>;
 }) {
   const mockAdapter = getCurrentIndexedDbPersistentStorageTestStore();
-  const { sessionKey = 'session1' } = options;
   const env = createDocumentStoreTestEnv(
     options.serverData ?? { name: 'test', value: 42 },
     {
       id: options.storeName,
-      getSessionKey:
-        typeof sessionKey === 'function' ? sessionKey : () => sessionKey,
+      getSessionKey: () => options.sessionKey ?? 'session1',
       persistentStorage: {
         adapter: mockAdapter.adapter,
         schema: wrappedDocumentSchema,
