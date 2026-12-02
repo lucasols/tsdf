@@ -87,12 +87,12 @@ describe('async storage efficiency: document', () => {
     expect(remountOperations).toMatchInlineSnapshot(`"empty"`);
 
     expect(getOpfsDirTree(mockAdapter)).toMatchInlineSnapshot(`
-      "tsdf (0.30 kb)
+      "tsdf (0.36 kb)
       ├ sess1 (0.23 kb)
       │ └ doc-remount-flow (0.22 kb)
       │   ├ d._i.r.json (0.08 kb)
       │   └ d.e.p.json (0.11 kb)
-      └ tsdf._am.g* (0.06 kb)"
+      └ tsdf._am.g* (0.12 kb)"
     `);
 
     expect(

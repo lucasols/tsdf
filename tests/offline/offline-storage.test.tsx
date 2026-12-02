@@ -1416,7 +1416,7 @@ test('the default OPFS offline persistence keeps the raw file paths and JSON pay
     await flushAllTimers();
 
     expect(getOpfsDirTree(mockAdapter)).toMatchInlineSnapshot(`
-      "tsdf (1.23 kb)
+      "tsdf (1.29 kb)
       ├ offline-opfs-format-session (1.16 kb)
       │ └ offline-opfs-format-doc (1.11 kb)
       │   ├ d._i.r.json (0.10 kb)
@@ -1425,11 +1425,11 @@ test('the default OPFS offline persistence keeps the raw file paths and JSON pay
       │   ├ oe.document.p.json (0.20 kb)
       │   ├ oq._i.r.json (0.19 kb)
       │   └ oq.offline-opfs-format-doc%3A1735689600003%3A4fzzzxjy.p.json (0.43 kb)
-      └ tsdf._am.g* (0.06 kb)"
+      └ tsdf._am.g* (0.12 kb)"
     `);
     expect(getLocalStorageTree()).toMatchInlineSnapshot(`
-      "tsdf (0.38 kb)
-      ├ _am.g (0.05 kb)
+      "tsdf (0.43 kb)
+      ├ _am.g (0.10 kb)
       ├ _m (0.18 kb)
       │ ├ g (0.04 kb)
       │ └ r.s:offline-opfs-format-session._o_.s.m (0.13 kb)

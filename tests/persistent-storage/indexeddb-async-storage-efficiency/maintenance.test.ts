@@ -180,7 +180,10 @@ type ProtectedDocumentOfflineOperations = {
 describe('indexeddb async storage efficiency: maintenance', () => {
   test('startup cleanup removes expired entries and snapshots the full metadata scan history', async () => {
     const oneWeekAgo = Date.now() - 15 * 24 * 60 * 60 * 1000;
-    const mockAdapter = createIndexedDbPersistentStorageTestStore();
+    // A fixed name keeps the storage id in the maintenance state snapshot stable
+    const mockAdapter = createIndexedDbPersistentStorageTestStore({
+      databaseName: 'startup-cleanup-db',
+    });
     const expiredDoc = mockAdapter.scope('expired-doc', 'sess1');
     const freshDoc = mockAdapter.scope('fresh-doc', 'sess1');
     const expiredKey = expiredDoc.document.storageKey();
@@ -221,7 +224,7 @@ describe('indexeddb async storage efficiency: maintenance', () => {
       time    |
       12s     | 📖 #1 ❌ tsdf._am.g (async global maintenance)
       12.007s | 📖 #2 ❌ tsdf.sess1._o_.s (entry data)
-      12.012s | ✍️ #1 ❌->✅ tsdf._am.g (async global maintenance) | ❌ -> 0.04 kb
+      12.012s | ✍️ #1 ❌->✅ tsdf._am.g (async global maintenance) | ❌ -> 0.14 kb
       "
     `);
     expect(operationsBreakdown).toMatchInlineSnapshot(`
@@ -232,9 +235,11 @@ describe('indexeddb async storage efficiency: maintenance', () => {
       12.012s | 🗑️ tx(entries, namespacePolicies).delete scope=["sess1","expired-doc","document"] keys=["d", "@scope"]
       ""
     `);
-    expect(
-      getParsedLocalStorageValue(ASYNC_MAINTENANCE_LOCAL_STORAGE_KEY),
-    ).toMatchInlineSnapshot(`lca: 1735689612012`);
+    expect(getParsedLocalStorageValue(ASYNC_MAINTENANCE_LOCAL_STORAGE_KEY))
+      .toMatchInlineSnapshot(`
+      lca: 1735689612012
+      s: { indexedDb:startup-cleanup-db: 1735689612012 }
+    `);
   });
 
   test('startup cleanup deletes invalid IndexedDB rows while keeping valid scopes', async () => {
@@ -1039,7 +1044,7 @@ describe('indexeddb async storage efficiency: maintenance', () => {
       ASYNC_MAINTENANCE_LOCAL_STORAGE_KEY,
     );
     expect(Object.keys(maintenanceState ?? {})).toMatchInlineSnapshot(
-      `['lca']`,
+      `['lca', 's']`,
     );
     expect(typeof maintenanceState?.lca).toBe('number');
     const protectedDocumentEntry = await getParsedIndexedDbRecordData<{
@@ -1127,5 +1132,64 @@ describe('indexeddb async storage efficiency: maintenance', () => {
       databaseCreated: '❌'
       maintenanceRecorded: '❌'
     `);
+  });
+
+  test('every storage of the app expires its data when the app uses several async adapters', async () => {
+    const fifteenDaysAgo = Date.now() - 15 * 24 * 60 * 60 * 1000;
+    // An app persisting stores in two IndexedDB databases, each holding an
+    // entry of a store no longer read that is past the 14-day expiry.
+    const mainStorage = createIndexedDbPersistentStorageTestStore();
+    const archiveStorage = createIndexedDbPersistentStorageTestStore();
+    const mainExpiredDoc = mainStorage.scope('old-doc', 'sess1');
+    const archiveExpiredDoc = archiveStorage.scope('old-doc', 'sess1');
+    mainExpiredDoc.document.seed(
+      { value: { name: 'old', value: 1 } },
+      { timestamp: fifteenDaysAgo },
+    );
+    archiveExpiredDoc.document.seed(
+      { value: { name: 'old', value: 2 } },
+      { timestamp: fifteenDaysAgo },
+    );
+    await resolveAfterIndexedDbTimers(mainStorage.flushPendingWrites());
+    await resolveAfterIndexedDbTimers(archiveStorage.flushPendingWrites());
+
+    // The page starts with a store on the main storage, whose startup sweep
+    // runs and starts the 12-hour cooldown.
+    const mainEnv = createDocumentStoreTestEnv(
+      { name: 'test', value: 42 },
+      {
+        id: 'main-doc',
+        getSessionKey: () => 'sess1',
+        persistentStorage: {
+          adapter: mainStorage.adapter,
+          schema: wrappedDocumentSchema,
+        },
+      },
+    );
+    await waitForScheduledCleanup();
+
+    // A store on the archive storage is created later (e.g. in a lazily
+    // loaded route), which schedules that storage's own sweep.
+    createDocumentEnv({ storeName: 'archive-doc', sessionKey: 'sess1' });
+    await waitForScheduledCleanup();
+
+    // Each storage has its own cooldown: the main storage's sweep doesn't
+    // keep the archive storage from sweeping. With a shared cooldown, the
+    // storage that sweeps first on every page load would be the only one
+    // ever swept.
+    expect({
+      mainExpiredEntryExists: await mainStorage.has(
+        mainExpiredDoc.document.storageKey(),
+      ),
+      archiveExpiredEntryExists: await archiveStorage.has(
+        archiveExpiredDoc.document.storageKey(),
+      ),
+    }).toMatchInlineSnapshot(`
+      archiveExpiredEntryExists: '❌'
+      mainExpiredEntryExists: '❌'
+    `);
+
+    mainEnv.apiStore.dispose();
+    mainStorage.adapter.resetForTests?.();
   });
 });

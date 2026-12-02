@@ -326,14 +326,14 @@ describe('async storage efficiency: list-query', () => {
     `);
 
     expect(getOpfsDirTree(mockAdapter)).toMatchInlineSnapshot(`
-      "tsdf (0.67 kb)
+      "tsdf (0.72 kb)
       ├ sess1 (0.60 kb)
       │ └ list-query-expiration (0.59 kb)
       │   ├ li._i.r.json (0.17 kb)
       │   ├ li.h~3303896864.p.json (0.10 kb)
       │   ├ lq._i.r.json (0.20 kb)
       │   └ lq.h~2161479472.p.json (0.08 kb)
-      └ tsdf._am.g* (0.06 kb)"
+      └ tsdf._am.g* (0.12 kb)"
     `);
 
     expect(
@@ -1121,7 +1121,7 @@ describe('async storage efficiency: list-query', () => {
     `);
 
     expect(getOpfsDirTree(mockAdapter)).toMatchInlineSnapshot(`
-      "tsdf (1.12 kb)
+      "tsdf (1.17 kb)
       ├ sess1 (1.05 kb)
       │ └ lq-expired-during-max-items (1.04 kb)
       │   ├ li._i.r.json (0.28 kb)
@@ -1130,7 +1130,7 @@ describe('async storage efficiency: list-query', () => {
       │   ├ lq._i.r.json (0.33 kb)
       │   ├ lq.h~2316387135.p.json (0.07 kb)
       │   └ lq.h~2902406637.p.json (0.07 kb)
-      └ tsdf._am.g* (0.06 kb)"
+      └ tsdf._am.g* (0.12 kb)"
     `);
   });
 

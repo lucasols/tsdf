@@ -1579,7 +1579,7 @@ test('offline derived query hydration with opfs preloads only the requested grou
   // Snapshot the persisted OPFS layout so the test also protects which groups
   // and exact queries were written before the offline restart.
   expect(getOpfsDirTree(mockAdapter)).toMatchInlineSnapshot(`
-    "tsdf (2.25 kb)
+    "tsdf (2.30 kb)
     ├ derived-queries-opfs-groups (2.18 kb)
     │ └ derived-queries-opfs-groups-store (2.13 kb)
     │   ├ li._i.r.json (0.88 kb)
@@ -1592,7 +1592,7 @@ test('offline derived query hydration with opfs preloads only the requested grou
     │   ├ lq._i.r.json (0.33 kb)
     │   ├ lq.h~2167180490.p.json (0.14 kb)
     │   └ lq.h~2902406637.p.json (0.12 kb)
-    └ tsdf._am.g* (0.06 kb)"
+    └ tsdf._am.g* (0.12 kb)"
   `);
 
   // Restart offline so the next hook can only derive from async-preloaded persisted items.

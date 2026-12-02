@@ -258,8 +258,8 @@ describe('store moves from local-sync to an async adapter', () => {
     // The moved store no longer owns anything in localStorage (`_am.g` is the
     // async adapter's own maintenance bookkeeping).
     expect(getLocalStorageTree()).toMatchInlineSnapshot(`
-      "tsdf (0.33 kb)
-      ├ _am.g (0.05 kb)
+      "tsdf (0.39 kb)
+      ├ _am.g (0.10 kb)
       ├ _m (0.16 kb)
       │ ├ g (0.04 kb)
       │ └ r.s:sess1.settings-profile.m (0.11 kb)
@@ -279,12 +279,12 @@ describe('store moves from local-sync to an async adapter', () => {
         value: { name: 'dark', value: 1 }
     `);
     expect(getOpfsDirTree(opfsStore)).toMatchInlineSnapshot(`
-      "tsdf (0.27 kb)
+      "tsdf (0.32 kb)
       ├ sess1 (0.20 kb)
       │ └ settings (0.19 kb)
       │   ├ d._i.r.json (0.08 kb)
       │   └ d.e.p.json (0.09 kb)
-      └ tsdf._am.g* (0.06 kb)"
+      └ tsdf._am.g* (0.12 kb)"
     `);
   });
 
@@ -318,8 +318,8 @@ describe('store moves from local-sync to an async adapter', () => {
     await flushAllTimers();
 
     expect(getLocalStorageTree()).toMatchInlineSnapshot(`
-      "tsdf (0.10 kb)
-      ├ _am.g (0.05 kb)
+      "tsdf (0.16 kb)
+      ├ _am.g (0.10 kb)
       └ _m.g (0.05 kb)"
     `);
     expect(usersHook.result.current.map((item) => item.data))
@@ -356,8 +356,8 @@ describe('store moves from local-sync to an async adapter', () => {
     await flushAllTimers();
 
     expect(getLocalStorageTree()).toMatchInlineSnapshot(`
-      "tsdf (0.10 kb)
-      ├ _am.g (0.05 kb)
+      "tsdf (0.16 kb)
+      ├ _am.g (0.10 kb)
       └ _m.g (0.05 kb)"
     `);
     expect(
@@ -434,8 +434,8 @@ describe('store moves from local-sync to an async adapter', () => {
     // entry of the store is still in localStorage (only `_am.g`, the async
     // adapter's maintenance bookkeeping, is new) and the app is told about it.
     expect(getLocalStorageTree()).toMatchInlineSnapshot(`
-      "tsdf (1.21 kb)
-      ├ _am.g (0.05 kb)
+      "tsdf (1.27 kb)
+      ├ _am.g (0.10 kb)
       ├ _m (0.49 kb)
       │ ├ g (0.04 kb)
       │ └ r (0.44 kb)
@@ -509,8 +509,8 @@ describe('store moves from local-sync to an async adapter', () => {
     await flushAllTimers();
 
     expect(getLocalStorageTree()).toMatchInlineSnapshot(`
-      "tsdf (0.28 kb)
-      ├ _am.g (0.05 kb)
+      "tsdf (0.33 kb)
+      ├ _am.g (0.10 kb)
       ├ _m (0.13 kb)
       │ ├ g (0.04 kb)
       │ └ r.s:sess1._o_.s.m (0.09 kb)
@@ -532,8 +532,8 @@ describe('store moves from local-sync to an async adapter', () => {
     await flushAllTimers();
 
     expect(getLocalStorageTree()).toMatchInlineSnapshot(`
-      "tsdf (0.10 kb)
-      ├ _am.g (0.05 kb)
+      "tsdf (0.16 kb)
+      ├ _am.g (0.10 kb)
       └ _m.g (0.05 kb)"
     `);
 
@@ -552,8 +552,8 @@ describe('store moves from local-sync to an async adapter', () => {
       `value: { name: 'light', value: 2 }`,
     );
     expect(getLocalStorageTree()).toMatchInlineSnapshot(`
-      "tsdf (0.30 kb)
-      ├ _am.g (0.05 kb)
+      "tsdf (0.36 kb)
+      ├ _am.g (0.10 kb)
       ├ _m (0.14 kb)
       │ ├ g (0.04 kb)
       │ └ r.s:sess1.settings.m (0.09 kb)
@@ -571,8 +571,8 @@ describe('store moves from local-sync to an async adapter', () => {
     await flushAllTimers();
 
     expect(getLocalStorageTree()).toMatchInlineSnapshot(`
-      "tsdf (0.10 kb)
-      ├ _am.g (0.05 kb)
+      "tsdf (0.16 kb)
+      ├ _am.g (0.10 kb)
       └ _m.g (0.05 kb)"
     `);
   });

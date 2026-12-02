@@ -380,12 +380,12 @@ describe('stores deleted from the app', () => {
     await flushAllTimers();
 
     expect(getOpfsDirTree(opfsStore)).toMatchInlineSnapshot(`
-      "tsdf (0.27 kb)
+      "tsdf (0.32 kb)
       ├ sess1 (0.20 kb)
       │ └ settings (0.19 kb)
       │   ├ d._i.r.json (0.08 kb)
       │   └ d.e.p.json (0.09 kb)
-      └ tsdf._am.g* (0.06 kb)"
+      └ tsdf._am.g* (0.12 kb)"
     `);
 
     // Next app version: the store was deleted, and every remaining store uses
@@ -403,8 +403,8 @@ describe('stores deleted from the app', () => {
     await flushAllTimers();
 
     expect(getOpfsDirTree(opfsStore)).toMatchInlineSnapshot(`
-      "tsdf (0.07 kb)
-      └ tsdf._am.g* (0.06 kb)"
+      "tsdf (0.12 kb)
+      └ tsdf._am.g* (0.12 kb)"
     `);
     expect(persistentStorageErrors).toMatchInlineSnapshot(`[]`);
   });
@@ -533,7 +533,7 @@ describe('stores deleted from the app', () => {
     // The store's cached document, queued edit (`oq`) and derived entity
     // record (`oe`) are in OPFS.
     expect(getOpfsDirTree(opfsStore)).toMatchInlineSnapshot(`
-      "tsdf (1.06 kb)
+      "tsdf (1.12 kb)
       ├ sess1 (0.99 kb)
       │ └ counter (0.98 kb)
       │   ├ d._i.r.json (0.10 kb)
@@ -542,7 +542,7 @@ describe('stores deleted from the app', () => {
       │   ├ oe.document.p.json (0.20 kb)
       │   ├ oq._i.r.json (0.16 kb)
       │   └ oq.counter%3A1735689600003%3A4fzzzxjy.p.json (0.37 kb)
-      └ tsdf._am.g* (0.06 kb)"
+      └ tsdf._am.g* (0.12 kb)"
     `);
 
     // Next app version deleted the counter store.
@@ -559,8 +559,8 @@ describe('stores deleted from the app', () => {
     await flushAllTimers();
 
     expect(getOpfsDirTree(opfsStore)).toMatchInlineSnapshot(`
-      "tsdf (0.07 kb)
-      └ tsdf._am.g* (0.06 kb)"
+      "tsdf (0.12 kb)
+      └ tsdf._am.g* (0.12 kb)"
     `);
     expect(persistentStorageErrors).toMatchInlineSnapshot(
       `- '[tsdf] Removed store "counter" still had 1 unsent offline record(s) (queued mutations or pending resolutions). They were deleted with the rest of its persisted data: no store can replay them anymore.'`,
@@ -595,20 +595,20 @@ describe('stores deleted from the app', () => {
     await flushAllTimers();
 
     expect(getLocalStorageTree()).toMatchInlineSnapshot(`
-      "tsdf (0.16 kb)
-      ├ _am.g (0.05 kb)
+      "tsdf (0.21 kb)
+      ├ _am.g (0.10 kb)
       └ _m (0.10 kb)
         ├ g (0.04 kb)
         └ rs (0.06 kb)"
     `);
     // The OPFS data is still there, since that adapter was not declared.
     expect(getOpfsDirTree(opfsStore)).toMatchInlineSnapshot(`
-      "tsdf (0.27 kb)
+      "tsdf (0.32 kb)
       ├ sess1 (0.20 kb)
       │ └ settings (0.19 kb)
       │   ├ d._i.r.json (0.08 kb)
       │   └ d.e.p.json (0.09 kb)
-      └ tsdf._am.g* (0.06 kb)"
+      └ tsdf._am.g* (0.12 kb)"
     `);
 
     // A later version also declares OPFS for the same id: the cleanup runs for
@@ -622,8 +622,8 @@ describe('stores deleted from the app', () => {
     await flushAllTimers();
 
     expect(getOpfsDirTree(opfsStore)).toMatchInlineSnapshot(`
-      "tsdf (0.07 kb)
-      └ tsdf._am.g* (0.06 kb)"
+      "tsdf (0.12 kb)
+      └ tsdf._am.g* (0.12 kb)"
     `);
     expect(persistentStorageErrors).toMatchInlineSnapshot(`[]`);
   });
@@ -666,8 +666,8 @@ describe('stores deleted from the app', () => {
     // reported. The OPFS failure is reported too, and `settings` is left
     // unmarked so the next start retries it.
     expect(getLocalStorageTree()).toMatchInlineSnapshot(`
-      "tsdf (0.35 kb)
-      ├ _am.g (0.05 kb)
+      "tsdf (0.40 kb)
+      ├ _am.g (0.10 kb)
       ├ _m (0.19 kb)
       │ ├ g (0.04 kb)
       │ ├ r.s:sess1._o_.s.m (0.09 kb)
@@ -675,11 +675,11 @@ describe('stores deleted from the app', () => {
       └ sess1._o_.s (0.10 kb)"
     `);
     expect(getOpfsDirTree(opfsStore)).toMatchInlineSnapshot(`
-      "tsdf (0.18 kb)
+      "tsdf (0.24 kb)
       ├ sess1 (0.11 kb)
       │ └ settings (0.10 kb)
       │   └ d.e.p.json (0.09 kb)
-      └ tsdf._am.g* (0.06 kb)"
+      └ tsdf._am.g* (0.12 kb)"
     `);
     expect(persistentStorageErrors).toMatchInlineSnapshot(`
       - '[tsdf] Removed store "counter" still had 1 unsent offline record(s) (queued mutations or pending resolutions). They were deleted with the rest of its persisted data: no store can replay them anymore.'
@@ -693,12 +693,12 @@ describe('stores deleted from the app', () => {
     await flushAllTimers();
 
     expect(getOpfsDirTree(opfsStore)).toMatchInlineSnapshot(`
-      "tsdf (0.07 kb)
-      └ tsdf._am.g* (0.06 kb)"
+      "tsdf (0.12 kb)
+      └ tsdf._am.g* (0.12 kb)"
     `);
     expect(getLocalStorageTree()).toMatchInlineSnapshot(`
-      "tsdf (0.38 kb)
-      ├ _am.g (0.05 kb)
+      "tsdf (0.44 kb)
+      ├ _am.g (0.10 kb)
       ├ _m (0.23 kb)
       │ ├ g (0.04 kb)
       │ ├ r.s:sess1._o_.s.m (0.09 kb)

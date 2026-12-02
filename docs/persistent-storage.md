@@ -309,7 +309,7 @@ const settingsStore = createDocumentStore<Settings>({
   - `indexedDbPersistentStorage`: ~2 weeks old entries
 - Queued offline mutations and unresolved offline resolutions never expire, in any adapter.
 - Entries referenced by queued offline mutations are protected from expiry until that queued work is replayed or discarded.
-- Expiry runs for an adapter only while at least one store uses it, and then covers every entry in that adapter, including ones left by stores that moved elsewhere. See [Changing a store's adapter](#changing-a-stores-adapter).
+- Expiry runs for an adapter only while at least one store uses it, and then covers every entry in that adapter, including ones left by stores that moved elsewhere. Each async storage (each IndexedDB database, OPFS) runs it on its own schedule, so apps using several async adapters expire data in all of them. See [Changing a store's adapter](#changing-a-stores-adapter).
 - Expiry also runs while `getSessionKey` returns `false`, so pages that stopped persisting (e.g. public pages) still remove the entries of past sessions. With `indexedDbPersistentStorage` it skips origins that have no TSDF database instead of creating one, and browsers without `indexedDB.databases()` skip it on those pages.
 
 ## Preload APIs

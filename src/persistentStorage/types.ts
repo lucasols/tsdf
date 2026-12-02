@@ -171,7 +171,16 @@ export type ManagedAsyncStorageNamespaceCommitArgs<
 };
 
 export type AsyncStorageMaintenanceState = {
+  /**
+   * Last startup sweep of any adapter. Only drivers without a `storageId` (and
+   * older TSDF versions) use it as their cooldown.
+   */
   lastSuccessfulCleanupAt: number | null;
+  /**
+   * Last startup sweep of each storage, by driver `storageId`, so a sweep of
+   * one storage does not delay the sweep of another.
+   */
+  lastSuccessfulCleanupAtByStorageId: Map<string, number>;
 };
 
 /** Raw entry passed to low-level async storage driver bulk writes. */
