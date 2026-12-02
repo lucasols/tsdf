@@ -1128,4 +1128,55 @@ describe('indexeddb async storage efficiency: maintenance', () => {
       maintenanceRecorded: '❌'
     `);
   });
+
+  test('a sweep skipped before login runs once the logged-in session opens storage', async () => {
+    const fifteenDaysAgo = Date.now() - 15 * 24 * 60 * 60 * 1000;
+    const mockAdapter = createIndexedDbPersistentStorageTestStore();
+    // A past visit of the user left an expired entry
+    const expiredDoc = mockAdapter.scope('expired-doc', 'user-1');
+    expiredDoc.document.seed(
+      { value: { name: 'old', value: 1 } },
+      { timestamp: fifteenDaysAgo },
+    );
+    await resolveAfterIndexedDbTimers(mockAdapter.flushPendingWrites());
+
+    // Browsers without `indexedDB.databases()` (Firefox before 126) can't tell
+    // whether the database exists without creating it
+    Object.defineProperty(indexedDB, 'databases', {
+      configurable: true,
+      value: undefined,
+    });
+    try {
+      // The login screen has no session key yet, so the sweep is skipped
+      let sessionKey: string | false = false;
+      const env = createDocumentEnv({
+        storeName: 'user-doc',
+        sessionKey: () => sessionKey,
+      });
+      await waitForScheduledCleanup();
+      const expiredEntryKeptBeforeLogin = await mockAdapter.has(
+        expiredDoc.document.storageKey(),
+      );
+
+      // After the login the store persists its data, which opens storage and
+      // schedules the sweep again
+      sessionKey = 'user-1';
+      env.scheduleFetch('highPriority');
+      await waitForScheduledCleanup();
+      await waitForScheduledCleanup(10_000);
+
+      expect({
+        expiredEntryKeptBeforeLogin,
+        expiredEntryKeptAfterLogin: await mockAdapter.has(
+          expiredDoc.document.storageKey(),
+        ),
+      }).toMatchInlineSnapshot(`
+        expiredEntryKeptAfterLogin: '❌'
+        expiredEntryKeptBeforeLogin: '✅'
+      `);
+    } finally {
+      // Restores the prototype's method
+      Reflect.deleteProperty(indexedDB, 'databases');
+    }
+  });
 });

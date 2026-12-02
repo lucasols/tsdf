@@ -2658,11 +2658,12 @@ class ManagedAsyncStorageAdapter implements AsyncStorageAdapter {
         }
 
         // A page that opened no namespace does not use the storage: it is not
-        // created just to find it empty. Not recorded as a cleanup, so the
-        // check runs again on the next page load.
+        // created just to find it empty. Not recorded as a cleanup, and the
+        // next namespace opened (e.g. after a login) schedules it again.
         if (this.#observedScopes.size === 0) {
           const driver = this.#cleanupCapableDriver;
           if (driver.hasStorage !== undefined && !(await driver.hasStorage())) {
+            this.#startupCleanupScheduled = false;
             return;
           }
         }
