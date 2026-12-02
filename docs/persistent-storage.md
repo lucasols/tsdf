@@ -213,7 +213,7 @@ const driver: AsyncStorageDriver = {
 const customPersistentStorage = createAsyncStorageAdapter(driver);
 ```
 
-Driver methods should preserve the JSON-compatible values TSDF gives them, isolate data by the full namespace scope, and implement bulk methods consistently with their single-record equivalents. `listScopes(...)` and `listScopesWithKnownRecordKeys(...)` are required for cleanup, session clearing, and offline protected-key restoration. The optional `storageId` must stay the same across page loads and be unique among the app's adapters; it is only needed to list stores persisted with this adapter in the store manager's `removedStores`.
+Driver methods should preserve the JSON-compatible values TSDF gives them, isolate data by the full namespace scope, and implement bulk methods consistently with their single-record equivalents. `listScopes(...)` and `listScopesWithKnownRecordKeys(...)` are required for cleanup, session clearing, and offline protected-key restoration. The expiry cleanup also calls them on pages whose `getSessionKey` returns `false`, so they should return an empty list instead of creating the backend when it doesn't exist yet. The optional `storageId` must stay the same across page loads and be unique among the app's adapters. It is needed to list stores persisted with this adapter in the store manager's `removedStores`, and gives the adapter its own expiry schedule: adapters without one share a schedule, so their expiry can be delayed while another async adapter is in use.
 
 ### Changing a store's adapter
 
@@ -309,7 +309,8 @@ const settingsStore = createDocumentStore<Settings>({
   - `indexedDbPersistentStorage`: ~2 weeks old entries
 - Queued offline mutations and unresolved offline resolutions never expire, in any adapter.
 - Entries referenced by queued offline mutations are protected from expiry until that queued work is replayed or discarded.
-- Expiry runs for an adapter only while at least one store uses it, and then covers every entry in that adapter, including ones left by stores that moved elsewhere. See [Changing a store's adapter](#changing-a-stores-adapter).
+- Expiry runs for an adapter only while at least one store uses it, and then covers every entry in that adapter, including ones left by stores that moved elsewhere. Each async storage (each IndexedDB database, OPFS, and custom adapters whose driver has a `storageId`) runs it on its own schedule, so apps using several async adapters expire data in all of them. See [Changing a store's adapter](#changing-a-stores-adapter).
+- Expiry also runs while `getSessionKey` returns `false`, so pages that stopped persisting (e.g. public pages) still remove the entries of past sessions. With `indexedDbPersistentStorage` it skips origins that have no TSDF database instead of creating one, and browsers without `indexedDB.databases()` skip it on those pages.
 
 ## Preload APIs
 

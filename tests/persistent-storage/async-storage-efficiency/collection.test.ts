@@ -537,12 +537,12 @@ describe('async storage efficiency: collection', () => {
     `);
 
     expect(getOpfsDirTree(mockAdapter)).toMatchInlineSnapshot(`
-      "tsdf (0.41 kb)
+      "tsdf (0.46 kb)
       ├ sess1 (0.34 kb)
       │ └ collection-expiration (0.33 kb)
       │   ├ ci._i.r.json (0.15 kb)
       │   └ ci.h~135684128.p.json (0.14 kb)
-      └ tsdf._am.g* (0.06 kb)"
+      └ tsdf._am.g* (0.12 kb)"
     `);
 
     expect(
@@ -812,13 +812,13 @@ describe('async storage efficiency: collection', () => {
     `);
 
     expect(getOpfsDirTree(mockAdapter)).toMatchInlineSnapshot(`
-      "tsdf (0.58 kb)
+      "tsdf (0.64 kb)
       ├ sess1 (0.51 kb)
       │ └ col-max-items-metadata (0.50 kb)
       │   ├ ci._i.r.json (0.22 kb)
       │   ├ ci.h~2103001283.p.json (0.11 kb)
       │   └ ci.h~3994120284.p.json (0.13 kb)
-      └ tsdf._am.g* (0.06 kb)"
+      └ tsdf._am.g* (0.12 kb)"
     `);
   });
 

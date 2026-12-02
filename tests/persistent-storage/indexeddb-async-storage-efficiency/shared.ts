@@ -435,7 +435,8 @@ type DocumentState = { name: string; value: number };
 
 export function createDocumentEnv(options: {
   serverData?: DocumentState;
-  sessionKey?: string;
+  /** `false` for pages that don't persist, like public share links. */
+  sessionKey?: string | false;
   storeName: string;
   testScenario?: DocumentStoreTestScenario<DocumentState>;
 }) {

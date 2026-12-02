@@ -171,7 +171,16 @@ export type ManagedAsyncStorageNamespaceCommitArgs<
 };
 
 export type AsyncStorageMaintenanceState = {
+  /**
+   * Last startup sweep of any adapter. Only drivers without a `storageId` (and
+   * older TSDF versions) use it as their cooldown.
+   */
   lastSuccessfulCleanupAt: number | null;
+  /**
+   * Last startup sweep of each storage, by driver `storageId`, so a sweep of
+   * one storage does not delay the sweep of another.
+   */
+  lastSuccessfulCleanupAtByStorageId: Map<string, number>;
 };
 
 /** Raw entry passed to low-level async storage driver bulk writes. */
@@ -201,7 +210,10 @@ export type AsyncStorageDriver = {
    * app's adapters and the same on every page load (for example
    * `indexedDb:<database name>`). TSDF uses it to remember one-time
    * maintenance across page loads: stores listed in the store manager's
-   * `removedStores` can only be cleaned from adapters whose driver has one.
+   * `removedStores` can only be cleaned from adapters whose driver has one,
+   * and each such storage gets its own expiry schedule. Drivers without one
+   * share a schedule, so their expiry can be delayed while another async
+   * adapter is in use.
    */
   readonly storageId?: string;
   /** Mutable debug logger used by concrete adapters to emit operation timings. */

@@ -83,7 +83,7 @@ describe('async storage efficiency: maintenance', () => {
       time    |
       12s     | 📖 #1 ❌ tsdf._am.g (async global maintenance)
       12.005s | 📖 #2 ❌ tsdf.sess1._o_.s (entry data)
-      12.009s | ✍️ #1 ❌->✅ tsdf._am.g (async global maintenance) | ❌ -> 0.04 kb
+      12.009s | ✍️ #1 ❌->✅ tsdf._am.g (async global maintenance) | ❌ -> 0.09 kb
       "
     `);
     expect(operationsBreakdown).toMatchInlineSnapshot(`
@@ -103,9 +103,11 @@ describe('async storage efficiency: maintenance', () => {
       12.009s | end
       "
     `);
-    expect(
-      getParsedLocalStorageValue(ASYNC_MAINTENANCE_LOCAL_STORAGE_KEY),
-    ).toMatchInlineSnapshot(`lca: 1735689612009`);
+    expect(getParsedLocalStorageValue(ASYNC_MAINTENANCE_LOCAL_STORAGE_KEY))
+      .toMatchInlineSnapshot(`
+      lca: 1735689612009
+      s: { opfs: 1735689612009 }
+    `);
   });
 
   test('startup cleanup deletes invalid OPFS entries while keeping valid stores', async () => {
@@ -646,7 +648,7 @@ describe('async storage efficiency: maintenance', () => {
       "
     `);
     expect(getOpfsDirTree(mockAdapter)).toMatchInlineSnapshot(`
-      "tsdf (0.55 kb)
+      "tsdf (0.61 kb)
       ├ sess1 (0.48 kb)
       │ ├ mixed-list-query (0.28 kb)
       │ │ ├ li._i.r.json (0.16 kb)
@@ -654,7 +656,7 @@ describe('async storage efficiency: maintenance', () => {
       │ └ valid-doc (0.19 kb)
       │   ├ d._i.r.json (0.08 kb)
       │   └ d.e.p.json (0.09 kb)
-      └ tsdf._am.g* (0.06 kb)"
+      └ tsdf._am.g* (0.12 kb)"
     `);
   });
 
@@ -712,12 +714,12 @@ describe('async storage efficiency: maintenance', () => {
     `);
 
     expect(getOpfsDirTree(mockAdapter)).toMatchInlineSnapshot(`
-      "tsdf (0.40 kb)
+      "tsdf (0.45 kb)
       ├ sess1 (0.33 kb)
       │ └ orphan-collection (0.32 kb)
       │   ├ ci._i.r.json (0.15 kb)
       │   └ ci.h~1706329294.p.json (0.13 kb)
-      └ tsdf._am.g* (0.06 kb)"
+      └ tsdf._am.g* (0.12 kb)"
     `);
     expect(getParsedOpfsFileData('tsdf/sess1/orphan-collection/ci._i.r.json'))
       .toMatchInlineSnapshot(`
@@ -885,11 +887,11 @@ describe('async storage efficiency: maintenance', () => {
     expect(localStorageOperations).toMatchInlineSnapshot(`
       "
       time    |
-      10.13s  | 📖 #1 ✅ tsdf._am.g (async global maintenance) | 0.04 kb
+      10.13s  | 📖 #1 ✅ tsdf._am.g (async global maintenance) | 0.09 kb
       10.135s | 📖 #2 ❌ tsdf.sess-trigger._o_.s (entry data)
       .       | 📖 #3 ✅ tsdf.user@example.com._o_.s (entry data) | 0.08 kb
       10.139s | ✍️ #1 ✅->✅ tsdf._am.g
-              |    └ (async global maintenance) | 0.04 kb -> 0.04 kb
+              |    └ (async global maintenance) | 0.09 kb -> 0.09 kb
       "
     `);
     expect(operationsBreakdown).toMatchInlineSnapshot(`
@@ -926,11 +928,41 @@ describe('async storage efficiency: maintenance', () => {
       10.139s | end
       "
     `);
-    expect(
-      getParsedLocalStorageValue(ASYNC_MAINTENANCE_LOCAL_STORAGE_KEY),
-    ).toMatchInlineSnapshot(`lca: 1736985615681`);
+    expect(getParsedLocalStorageValue(ASYNC_MAINTENANCE_LOCAL_STORAGE_KEY))
+      .toMatchInlineSnapshot(`
+      lca: 1736985615681
+      s: { opfs: 1736985615681 }
+    `);
     expect(
       getParsedOpfsFileData('tsdf/user%40example.com/protected-doc/d.e.p.json'),
     ).toMatchInlineSnapshot(`value: { name: 'protected', value: 1 }`);
+  });
+
+  test('pages without a session key still expire the data of past sessions', async () => {
+    const fifteenDaysAgo = Date.now() - 15 * 24 * 60 * 60 * 1000;
+    const mockAdapter = createOpfsPersistentStorageTestStore();
+    // A public page persisted under the share hash before it stopped
+    // persisting: one entry is past the 14-day expiry, the other is recent.
+    const expiredDoc = mockAdapter.scope('shared-doc', 'share-hash');
+    const freshDoc = mockAdapter.scope('fresh-doc', 'share-hash');
+    expiredDoc.document.seed(
+      { value: { name: 'old', value: 1 } },
+      { timestamp: fifteenDaysAgo },
+    );
+    freshDoc.document.seed({ value: { name: 'fresh', value: 2 } });
+
+    // The page now returns `false` as session key, so no store ever opens a
+    // namespace; the sweep must still be scheduled by the store's creation.
+    createDocumentEnv({ storeName: 'shared-doc', sessionKey: false });
+    await waitForScheduledCleanup();
+
+    // Only the expired entry is removed
+    expect({
+      expiredEntryExists: mockAdapter.has(expiredDoc.document.storageKey()),
+      freshEntryExists: mockAdapter.has(freshDoc.document.storageKey()),
+    }).toMatchInlineSnapshot(`
+      expiredEntryExists: '❌'
+      freshEntryExists: '✅'
+    `);
   });
 });

@@ -622,8 +622,8 @@ describe('indexeddb async storage efficiency: document', () => {
 
     // Only maintenance bookkeeping is left in localStorage.
     expect(getLocalStorageTree()).toMatchInlineSnapshot(`
-      "tsdf (0.10 kb)
-      ├ _am.g (0.05 kb)
+      "tsdf (0.24 kb)
+      ├ _am.g (0.19 kb)
       └ _m.g (0.05 kb)"
     `);
 

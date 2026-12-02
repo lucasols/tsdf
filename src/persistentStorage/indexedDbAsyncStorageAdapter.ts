@@ -982,6 +982,21 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
     });
   }
 
+  /**
+   * Whether the database exists, checked without opening it, since opening
+   * creates it. `false` where `indexedDB.databases()` is missing (Firefox
+   * before 126).
+   */
+  async hasStorage(): Promise<boolean> {
+    if (this.#databasePromise !== null) return true;
+    // Typed as optional: the DOM types assume every browser has it
+    const factory: { databases?: IDBFactory['databases'] } = indexedDB;
+    if (factory.databases === undefined) return false;
+
+    const databases = await indexedDB.databases();
+    return databases.some(({ name }) => name === this.databaseName);
+  }
+
   async listKeys(scope: AsyncStorageNamespaceScope): Promise<string[]> {
     const state = await this.readNamespaceIndexState(scope);
     if (!state.exists || state.entries === null) return [];
