@@ -5,6 +5,7 @@ import {
   type TSDFDebugLogger,
   type TSDFPersistentStorageDebugOperation,
 } from '../debug';
+import { scheduleAsyncStorageStartupCleanup } from './asyncStorageAdapter';
 import {
   parsePersistedAsyncNamespaceKind,
   serializeProtectedRef,
@@ -67,7 +68,6 @@ const DEBOUNCE_MS = 1000;
 export const SYNC_STORAGE_TOUCH_THROTTLE_MS = 60_000;
 
 let localStorageExpirationScanScheduled = false;
-let scannedAsyncAdapters = new WeakSet<AsyncStorageAdapter>();
 let localStorageTouchTimestamps = new Map<string, number>();
 let cancelScheduledLocalStorageExpirationScan: (() => void) | null = null;
 let cancelScheduledLocalStorageMaintenance: (() => void) | null = null;
@@ -216,8 +216,9 @@ function scheduleAdapterExpirationScan(adapter: StorageAdapter): void {
     return;
   }
 
-  if (scannedAsyncAdapters.has(adapter)) return;
-  scannedAsyncAdapters.add(adapter);
+  // Scheduled here, not only when a namespace opens, so handles whose session
+  // key is `false` still expire data of past sessions.
+  scheduleAsyncStorageStartupCleanup(adapter);
 }
 
 function ensureAsyncNamespaceKind(
@@ -2722,7 +2723,6 @@ export function resetExpirationScanTracking(): void {
   scheduledLocalStorageMaintenanceManifestKeys = new Set<string>();
   storesWithHandledLocalStorageLeftovers = new Set<string>();
   localStorageExpirationScanScheduled = false;
-  scannedAsyncAdapters = new WeakSet<AsyncStorageAdapter>();
   localStorageTouchTimestamps = new Map<string, number>();
   resetManagedLocalStorageState();
 }

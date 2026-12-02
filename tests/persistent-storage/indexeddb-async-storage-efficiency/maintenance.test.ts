@@ -1069,4 +1069,63 @@ describe('indexeddb async storage efficiency: maintenance', () => {
       o: 1
     `);
   });
+
+  test('pages without a session key still expire the data of past sessions', async () => {
+    const fifteenDaysAgo = Date.now() - 15 * 24 * 60 * 60 * 1000;
+    const mockAdapter = createIndexedDbPersistentStorageTestStore();
+    // A public page persisted under the share hash before it stopped
+    // persisting: one entry is past the 14-day expiry, the other is recent.
+    const expiredDoc = mockAdapter.scope('shared-doc', 'share-hash');
+    const freshDoc = mockAdapter.scope('fresh-doc', 'share-hash');
+    expiredDoc.document.seed(
+      { value: { name: 'old', value: 1 } },
+      { timestamp: fifteenDaysAgo },
+    );
+    freshDoc.document.seed({ value: { name: 'fresh', value: 2 } });
+    await resolveAfterIndexedDbTimers(mockAdapter.flushPendingWrites());
+
+    // The page now returns `false` as session key, so no store ever opens a
+    // namespace; the sweep must still be scheduled by the store's creation.
+    createDocumentEnv({ storeName: 'shared-doc', sessionKey: false });
+    await waitForScheduledCleanup();
+
+    // Only the expired entry is removed, and the run is recorded so the
+    // cooldown applies to the next page loads.
+    expect({
+      expiredEntryExists: await mockAdapter.has(
+        expiredDoc.document.storageKey(),
+      ),
+      freshEntryExists: await mockAdapter.has(freshDoc.document.storageKey()),
+      maintenanceRecorded:
+        getParsedLocalStorageValue(ASYNC_MAINTENANCE_LOCAL_STORAGE_KEY) !==
+        null,
+    }).toMatchInlineSnapshot(`
+      expiredEntryExists: '❌'
+      freshEntryExists: '✅'
+      maintenanceRecorded: '✅'
+    `);
+  });
+
+  test('pages without a session key do not create the IndexedDB database to clean it', async () => {
+    // First visit of a public page: TSDF never wrote to this origin
+    const mockAdapter = createIndexedDbPersistentStorageTestStore();
+
+    createDocumentEnv({ storeName: 'shared-doc', sessionKey: false });
+    await waitForScheduledCleanup();
+
+    // Creating the database would write storage on pages that must not
+    // persist (and fails on iOS devices with a full disk). With nothing to
+    // clean, the run isn't recorded either, so a later page load that finds
+    // a database still cleans it.
+    const databaseNames = (await indexedDB.databases()).map(({ name }) => name);
+    expect({
+      databaseCreated: databaseNames.includes(mockAdapter.databaseName),
+      maintenanceRecorded:
+        getParsedLocalStorageValue(ASYNC_MAINTENANCE_LOCAL_STORAGE_KEY) !==
+        null,
+    }).toMatchInlineSnapshot(`
+      databaseCreated: '❌'
+      maintenanceRecorded: '❌'
+    `);
+  });
 });

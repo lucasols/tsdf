@@ -912,6 +912,13 @@ class ManagedAsyncStorageNamespaceHandle<
 }
 
 type AsyncStorageCleanupCapableDriver = AsyncStorageDriver & {
+  /**
+   * Whether the storage exists, checked without creating it. Drivers whose
+   * listings would create their storage (IndexedDB opens its database)
+   * implement it, so a page that never persists (no session key) does not
+   * create the storage just to clean it.
+   */
+  hasStorage?: () => Promise<boolean>;
   withIsolatedCleanupDriver?: <T>(
     callback: (driver: AsyncStorageDriver) => Promise<T>,
   ) => Promise<T>;
@@ -1128,7 +1135,7 @@ class ManagedAsyncStorageAdapter implements AsyncStorageAdapter {
     scope: AsyncStorageNamespaceScope,
   ): AsyncStorageNamespaceHandle<TValue, TCustomMetadata> {
     this.#observedScopes.set(getNamespaceId(scope), scope);
-    this.#scheduleStartupCleanupIfNeeded();
+    this.scheduleStartupCleanup();
     return new ManagedAsyncStorageNamespaceHandle<TValue, TCustomMetadata>(
       this,
       scope,
@@ -2615,7 +2622,12 @@ class ManagedAsyncStorageAdapter implements AsyncStorageAdapter {
     }
   }
 
-  #scheduleStartupCleanupIfNeeded(): void {
+  /**
+   * Schedules the expiry sweep of every session once per page load. Also
+   * scheduled by persistence handles whose session key is `false`, which never
+   * open a namespace, so data of past sessions still expires there.
+   */
+  scheduleStartupCleanup(): void {
     if (this.#startupCleanupScheduled) return;
     this.#startupCleanupScheduled = true;
 
@@ -2643,6 +2655,16 @@ class ManagedAsyncStorageAdapter implements AsyncStorageAdapter {
             ASYNC_STORAGE_STARTUP_CLEANUP_COOLDOWN_MS
         ) {
           return;
+        }
+
+        // A page that opened no namespace does not use the storage: it is not
+        // created just to find it empty. Not recorded as a cleanup, so the
+        // check runs again on the next page load.
+        if (this.#observedScopes.size === 0) {
+          const driver = this.#cleanupCapableDriver;
+          if (driver.hasStorage !== undefined && !(await driver.hasStorage())) {
+            return;
+          }
         }
 
         await this.#performStartupCleanup();
@@ -3430,14 +3452,17 @@ class ManagedAsyncStorageAdapter implements AsyncStorageAdapter {
     );
   }
 
+  get #cleanupCapableDriver(): AsyncStorageCleanupCapableDriver {
+    // WORKAROUND: Capability probing happens on the optional cleanup methods, but TypeScript cannot access them through the base driver interface.
+    return __LEGIT_CAST__<AsyncStorageCleanupCapableDriver, AsyncStorageDriver>(
+      this.#driver,
+    );
+  }
+
   async #withCleanupDriver<T>(
     callback: (driver: AsyncStorageDriver) => Promise<T>,
   ): Promise<T> {
-    // WORKAROUND: Capability probing happens on the optional cleanup method below, but TypeScript cannot access that method through the base driver interface.
-    const maybeCleanupCapableDriver = __LEGIT_CAST__<
-      AsyncStorageCleanupCapableDriver,
-      AsyncStorageDriver
-    >(this.#driver);
+    const maybeCleanupCapableDriver = this.#cleanupCapableDriver;
     if (
       typeof maybeCleanupCapableDriver.withIsolatedCleanupDriver === 'function'
     ) {
@@ -3452,6 +3477,17 @@ export function createAsyncStorageAdapter(
   driver: AsyncStorageDriver,
 ): AsyncStorageAdapter {
   return new ManagedAsyncStorageAdapter(driver);
+}
+
+/**
+ * Schedules the adapter's startup expiry sweep. Persistence handles call it on
+ * creation, whatever the session key, since a handle without one never opens
+ * a namespace (which also schedules it).
+ */
+export function scheduleAsyncStorageStartupCleanup(
+  adapter: AsyncStorageAdapter,
+): void {
+  managedAsyncStorageAdapters.get(adapter)?.scheduleStartupCleanup();
 }
 
 /**

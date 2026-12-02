@@ -933,4 +933,32 @@ describe('async storage efficiency: maintenance', () => {
       getParsedOpfsFileData('tsdf/user%40example.com/protected-doc/d.e.p.json'),
     ).toMatchInlineSnapshot(`value: { name: 'protected', value: 1 }`);
   });
+
+  test('pages without a session key still expire the data of past sessions', async () => {
+    const fifteenDaysAgo = Date.now() - 15 * 24 * 60 * 60 * 1000;
+    const mockAdapter = createOpfsPersistentStorageTestStore();
+    // A public page persisted under the share hash before it stopped
+    // persisting: one entry is past the 14-day expiry, the other is recent.
+    const expiredDoc = mockAdapter.scope('shared-doc', 'share-hash');
+    const freshDoc = mockAdapter.scope('fresh-doc', 'share-hash');
+    expiredDoc.document.seed(
+      { value: { name: 'old', value: 1 } },
+      { timestamp: fifteenDaysAgo },
+    );
+    freshDoc.document.seed({ value: { name: 'fresh', value: 2 } });
+
+    // The page now returns `false` as session key, so no store ever opens a
+    // namespace; the sweep must still be scheduled by the store's creation.
+    createDocumentEnv({ storeName: 'shared-doc', sessionKey: false });
+    await waitForScheduledCleanup();
+
+    // Only the expired entry is removed
+    expect({
+      expiredEntryExists: mockAdapter.has(expiredDoc.document.storageKey()),
+      freshEntryExists: mockAdapter.has(freshDoc.document.storageKey()),
+    }).toMatchInlineSnapshot(`
+      expiredEntryExists: '❌'
+      freshEntryExists: '✅'
+    `);
+  });
 });
