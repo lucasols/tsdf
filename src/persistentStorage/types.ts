@@ -210,7 +210,10 @@ export type AsyncStorageDriver = {
    * app's adapters and the same on every page load (for example
    * `indexedDb:<database name>`). TSDF uses it to remember one-time
    * maintenance across page loads: stores listed in the store manager's
-   * `removedStores` can only be cleaned from adapters whose driver has one.
+   * `removedStores` can only be cleaned from adapters whose driver has one,
+   * and each such storage gets its own expiry schedule. Drivers without one
+   * share a schedule, so their expiry can be delayed while another async
+   * adapter is in use.
    */
   readonly storageId?: string;
   /** Mutable debug logger used by concrete adapters to emit operation timings. */
