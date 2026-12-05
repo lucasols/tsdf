@@ -18,8 +18,8 @@ importers:
         specifier: ^0.3.5
         version: 0.3.5
       '@ls-stack/react-utils':
-        specifier: ^0.13.3
-        version: 0.13.3(react-dom@19.2.3(react@19.2.3))(react@19.2.3)
+        specifier: ^0.16.5
+        version: 0.16.5(react-dom@19.2.3(react@19.2.3))(react@19.2.3)
       '@ls-stack/utils':
         specifier: ^4.0.0
         version: 4.0.0
@@ -466,13 +466,17 @@ packages:
     resolution: {integrity: sha512-EgoXbyYDggaPC1bKpKkfjff1hsy2bLN1qoTD4iAy1Q2tYp7bb/RupttkJQq/XY4iKTHbXkEADn432Go+Q5tmNA==}
     engines: {node: '>=20.0.0'}
 
+  '@ls-stack/browser-utils@0.3.6':
+    resolution: {integrity: sha512-gllgX34upn6A2PM8I2pqNrVXvwoB20/FQSN6vxNHZ8F+kLKYybCeVRpCSChDMRDE3lfqvSUN0BeaSmezS1Ailw==}
+    engines: {node: '>=20.0.0'}
+
   '@ls-stack/fast-lint@0.7.0':
     resolution: {integrity: sha512-JWguqHMAZaUMaJ4t52cAyWUmy2ZKISHgXvJDApje/RupCt0YVjD6ZGzT1qrk/1boOgyYjNczgnptB7L/X0UmvQ==}
     engines: {node: '>=22.18.0'}
     hasBin: true
 
-  '@ls-stack/react-utils@0.13.3':
-    resolution: {integrity: sha512-QBXos3OfMu2+VKKkKLS2uBl1zQqgxZWI1Hwn8WSLTWHCi25Zw0fAfhinOfbmhl7YqHANJIx/JD4UazPz1N4dzw==}
+  '@ls-stack/react-utils@0.16.5':
+    resolution: {integrity: sha512-RWN6e1J75uGrz2hn4r9xSITAyJ/MzLJPqPqImENxcifSZTFYQblP20iT2P/bOrnRX518pbcqFuezG75Kysnbxg==}
     engines: {node: '>=20.0.0'}
     peerDependencies:
       react: '>=18.0.0||^19.0.0'
@@ -487,6 +491,10 @@ packages:
 
   '@ls-stack/utils@4.0.0':
     resolution: {integrity: sha512-b+0ysXyHUSbhNhLcZpUHDzaN4am8vFYHbnPbyAjejBRPGIvE6w6JClS61Tmgs1eMxiR2Bn5ISCENGj6KaDtqvw==}
+    engines: {node: '>=20.0.0'}
+
+  '@ls-stack/utils@4.2.0':
+    resolution: {integrity: sha512-bMvpTnUwpEtkCWGBASTzxVu0rwEhpwo8lMMdnJWGlOphDON6+sJybfx1Ke0k4gZEhQjJpASOzM6hte6FqZECSQ==}
     engines: {node: '>=20.0.0'}
 
   '@napi-rs/wasm-runtime@1.1.2':
@@ -2396,13 +2404,17 @@ snapshots:
     dependencies:
       '@ls-stack/utils': 4.0.0
 
+  '@ls-stack/browser-utils@0.3.6':
+    dependencies:
+      '@ls-stack/utils': 4.2.0
+
   '@ls-stack/fast-lint@0.7.0': {}
 
-  '@ls-stack/react-utils@0.13.3(react-dom@19.2.3(react@19.2.3))(react@19.2.3)':
+  '@ls-stack/react-utils@0.16.5(react-dom@19.2.3(react@19.2.3))(react@19.2.3)':
     dependencies:
       '@evtmitter/react': 0.1.2(react-dom@19.2.3(react@19.2.3))(react@19.2.3)
-      '@ls-stack/browser-utils': 0.3.5
-      '@ls-stack/utils': 4.0.0
+      '@ls-stack/browser-utils': 0.3.6
+      '@ls-stack/utils': 4.2.0
       evtmitter: 1.1.1
       react: 19.2.3
       t-result: 0.6.1
@@ -2422,6 +2434,12 @@ snapshots:
       t-result: 0.6.1
 
   '@ls-stack/utils@4.0.0':
+    dependencies:
+      '@leeoniya/ufuzzy': 1.0.19
+      evtmitter: 1.1.1
+      t-result: 0.6.1
+
+  '@ls-stack/utils@4.2.0':
     dependencies:
       '@leeoniya/ufuzzy': 1.0.19
       evtmitter: 1.1.1
