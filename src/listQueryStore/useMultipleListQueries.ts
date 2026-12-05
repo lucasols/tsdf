@@ -125,18 +125,21 @@ export type UseMultipleListQueriesOptions<
 
 /**
  * Items selected for a query without an `itemSelector`, shared by every hook
- * reading the same query: keyed by the query's item keys array, and valid
- * while the store `items` and `itemQueries` records and the requested fields
- * are the same.
+ * reading the same query. Keyed first by the store `items` record, so entries
+ * are released once an item update replaces it (queries no component reads
+ * anymore don't keep old records alive), then by the query's item keys array.
+ * An entry is valid while `itemQueries` and the requested fields are the same.
  */
 export type SharedQueryItemsCache<ItemState extends ValidStoreState> = WeakMap<
-  readonly string[],
-  {
-    items: Record<string, ItemState | null>;
-    itemQueries: Record<string, unknown>;
-    fields: FieldsInput | undefined;
-    result: ItemState[];
-  }
+  Record<string, ItemState | null>,
+  WeakMap<
+    readonly string[],
+    {
+      itemQueries: Record<string, unknown>;
+      fields: FieldsInput | undefined;
+      result: ItemState[];
+    }
+  >
 >;
 
 function isSameFields(
@@ -465,10 +468,10 @@ export function useMultipleListQueries<
         return selectVisibleItems(visibleItemKeys, fields, getStateItem);
       }
 
-      const cached = sharedQueryItemsCache.get(visibleItemKeys);
+      let cacheByItemKeys = sharedQueryItemsCache.get(state.items);
+      const cached = cacheByItemKeys?.get(visibleItemKeys);
       if (
         cached &&
-        cached.items === state.items &&
         cached.itemQueries === state.itemQueries &&
         isSameFields(cached.fields, fields)
       ) {
@@ -481,8 +484,11 @@ export function useMultipleListQueries<
       // The array is shared between hooks, so mutating it in one component
       // would change the items other components see.
       if (import.meta.env.DEV) Object.freeze(result);
-      sharedQueryItemsCache.set(visibleItemKeys, {
-        items: state.items,
+      if (!cacheByItemKeys) {
+        cacheByItemKeys = new WeakMap();
+        sharedQueryItemsCache.set(state.items, cacheByItemKeys);
+      }
+      cacheByItemKeys.set(visibleItemKeys, {
         itemQueries: state.itemQueries,
         fields,
         // WORKAROUND: without an itemSelector the selected items are the

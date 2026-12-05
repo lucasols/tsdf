@@ -3865,8 +3865,9 @@ export function createListQueryStore<
     > = {},
   ): TSFDUsePendingOfflineItemsReturn<SelectedItem, ItemPayload> {
     const offlineStoreName = resolvedPersistentStorageConfig ? id : undefined;
+    const sessionKey = getSessionKeyForRuntime();
     const offlineEntities = useOfflineStoreEntitiesWithPayload({
-      sessionKey: getSessionKeyForRuntime(),
+      sessionKey,
       inactiveScope: id,
       storeName: offlineStoreName,
     });
@@ -3874,7 +3875,7 @@ export function createListQueryStore<
     // don't re-render when a creation of the store starts being sent
     const attemptedCreationEntityIds =
       useOfflineStoreAttemptedCreationEntityIds(
-        getSessionKeyForRuntime(),
+        sessionKey,
         id,
         options.selector ? offlineStoreName : undefined,
       );
