@@ -1209,4 +1209,90 @@ describe('sync storage efficiency: list-query', () => {
       "
     `);
   });
+
+  test('hydrating many cached items reads and writes the storage manifest a constant number of times', async () => {
+    const usersQuery = { tableId: 'users' };
+
+    /**
+     * Restores a cached list of `itemCount` items through `useListQuery` and
+     * counts how often the items' manifest (the metadata index of a storage
+     * namespace) is parsed and written, until the last-access touches of the
+     * restored items are flushed.
+     */
+    async function countManifestWorkWhileHydrating(itemCount: number) {
+      const storeName = `lq-manifest-work-${itemCount}`;
+      const sessionKey = 'sess1';
+      const userIds = range(1, itemCount);
+
+      for (const id of userIds) {
+        setCachedItem(storeName, sessionKey, 'users', id, {
+          id,
+          name: `User ${id}`,
+        });
+      }
+      setCachedQuery(
+        storeName,
+        sessionKey,
+        usersQuery,
+        userIds.map((id) => storeItemKey('users', id)),
+      );
+
+      const env = createListQueryEnv({
+        storeName,
+        sessionKey,
+        maxItemBytes: 1024 * 1024,
+        maxQuerySize: itemCount,
+      });
+      await settleStartupBackgroundScan();
+
+      const originalJsonParse = JSON.parse;
+      let manifestParses = 0;
+      const jsonParseSpy = vi
+        .spyOn(JSON, 'parse')
+        .mockImplementation((text: string, reviver) => {
+          if (text.startsWith('{"e":')) manifestParses++;
+          const parsed: unknown = originalJsonParse(text, reviver);
+          return parsed;
+        });
+      const originalSetItem = localStorage.setItem.bind(localStorage);
+      let manifestWrites = 0;
+      const setItemSpy = vi
+        .spyOn(localStorage, 'setItem')
+        .mockImplementation((key: string, value: string) => {
+          if (key.startsWith('tsdf._m.r.')) manifestWrites++;
+          originalSetItem(key, value);
+        });
+
+      const hook = renderHook(() =>
+        env.apiStore.useListQuery(usersQuery, { disableRefetchOnMount: true }),
+      );
+      // Lets the idle task that saves the items' last access time run
+      await advanceTime(3000);
+
+      jsonParseSpy.mockRestore();
+      setItemSpy.mockRestore();
+
+      return {
+        restored: hook.result.current.items.length,
+        manifestParses,
+        manifestWrites,
+      };
+    }
+
+    // Reading or writing the whole manifest once per item made hydration
+    // quadratic (30 items took 90 parses and 30 writes): 10x the items must
+    // not mean more manifest work. The parse count is 0 when the startup scan
+    // already parsed the same manifest, and the one write saves the last
+    // access time of all the restored items.
+    expect(await countManifestWorkWhileHydrating(30)).toMatchInlineSnapshot(`
+      manifestParses: 0
+      manifestWrites: 1
+      restored: 30
+    `);
+    expect(await countManifestWorkWhileHydrating(300)).toMatchInlineSnapshot(`
+      manifestParses: 1
+      manifestWrites: 1
+      restored: 300
+    `);
+  });
 });

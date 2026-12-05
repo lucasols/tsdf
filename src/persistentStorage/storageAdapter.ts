@@ -21,6 +21,7 @@ import {
   runManagedLocalStorageMaintenance,
   syncManagedLocalStorageSessionProtection,
   touchManagedLocalStorageNamespacePayload,
+  touchManagedLocalStorageNamespacePayloads,
   touchManagedLocalStorageSinglePayload,
   setManagedLocalStorageItemWithQuotaRecovery,
   unregisterManagedLocalStorageMaintenanceCallback,
@@ -419,6 +420,10 @@ type LocalPersistentStorage = {
   ): string;
   touchSingleEntry(payloadKey: string): boolean;
   touchNamespaceEntry(payloadKey: string, namespacePrefix: string): boolean;
+  touchNamespaceEntries(
+    payloadKeys: readonly string[],
+    namespacePrefix: string,
+  ): string[];
   removeNamespaceEntriesIfUnchanged(
     storagePrefix: string,
     candidates: ManagedLocalStorageNamespaceRemovalCandidate[],
@@ -573,6 +578,16 @@ export const localPersistentStorage: LocalPersistentStorage = {
   touchNamespaceEntry(payloadKey: string, namespacePrefix: string): boolean {
     return touchManagedLocalStorageNamespacePayload(
       payloadKey,
+      namespacePrefix,
+      getManagedLocalStorageIoWithWarning(),
+    );
+  },
+  touchNamespaceEntries(
+    payloadKeys: readonly string[],
+    namespacePrefix: string,
+  ): string[] {
+    return touchManagedLocalStorageNamespacePayloads(
+      payloadKeys,
       namespacePrefix,
       getManagedLocalStorageIoWithWarning(),
     );

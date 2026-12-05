@@ -70,10 +70,7 @@ import {
   logPersistentStorageQuotaCleanup,
   type QuotaCleanupPhase,
 } from './quotaDebug';
-import {
-  scheduleIdleCleanup,
-  type IdleCleanupContext,
-} from './scheduleIdleCleanup';
+import type { IdleCleanupContext } from './scheduleIdleCleanup';
 import { COLLECTION_STORAGE_ENTRY_PREFIX } from './storageEntryPrefixes';
 import type {
   AsyncStorageDriver,
@@ -683,12 +680,10 @@ export function setupCollectionPersistence<
       return undefined;
     }
 
-    scheduleIdleCleanup(() =>
-      refreshLocalStorageTimestamp(storageKey, {
-        metadata: 'namespace',
-        namespacePrefix: prefix,
-      }),
-    );
+    refreshLocalStorageTimestamp(storageKey, {
+      metadata: 'namespace',
+      namespacePrefix: prefix,
+    });
     rememberHydratedItem(itemKey, cacheEntry.data);
     return item;
   }

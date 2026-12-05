@@ -1635,12 +1635,10 @@ export function setupListQueryPersistence<
       return undefined;
     }
 
-    scheduleIdleCleanup(() =>
-      refreshLocalStorageTimestamp(storageKey, {
-        metadata: 'namespace',
-        namespacePrefix: prefix,
-      }),
-    );
+    refreshLocalStorageTimestamp(storageKey, {
+      metadata: 'namespace',
+      namespacePrefix: prefix,
+    });
     rememberHydratedItem(itemKey, cacheEntry.data);
     return itemState;
   }

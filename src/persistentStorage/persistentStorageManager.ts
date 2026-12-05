@@ -527,26 +527,6 @@ export function scheduleLocalStorageRemoval(
   });
 }
 
-function refreshLocalStorageTimestampUnlocked(
-  key: string,
-  options: LocalStorageMetadataOptions,
-): void {
-  const now = Date.now();
-  if (shouldThrottleLocalStorageTouch(key, now)) return;
-
-  const touched =
-    options.metadata === 'single'
-      ? localPersistentStorage.touchSingleEntry(key)
-      : localPersistentStorage.touchNamespaceEntry(
-          key,
-          options.namespacePrefix,
-        );
-
-  if (touched) {
-    recordLocalStorageTouch(key, now);
-  }
-}
-
 type LocalStorageValueCodec<T> = {
   serialize(data: T): CompactLocalStorageEntryValue;
   deserialize(data: CompactLocalStorageEntryValue): T | null;
@@ -826,9 +806,7 @@ export function createPersistentStorageHandle<T>(
         return null;
       }
 
-      scheduleIdleCleanup(() =>
-        refreshLocalStorageTimestamp(key, { metadata: 'single' }),
-      );
+      refreshLocalStorageTimestamp(key, { metadata: 'single' });
       if (import.meta.env.DEV) {
         logPersistentStorageOperation(
           withPersistentStorageDebugKey(debugContext, key),
@@ -1777,12 +1755,10 @@ export function createPersistentStorageNamespaceHandle<
         return null;
       }
 
-      scheduleIdleCleanup(() =>
-        refreshLocalStorageTimestamp(key, {
-          metadata: 'namespace',
-          namespacePrefix: prefix,
-        }),
-      );
+      refreshLocalStorageTimestamp(key, {
+        metadata: 'namespace',
+        namespacePrefix: prefix,
+      });
 
       if (import.meta.env.DEV) {
         logPersistentStorageOperation(
@@ -2685,17 +2661,66 @@ export async function clearAllSessionStorage(
   ]);
 }
 
+/** Touches requested since the last flush, keyed by payload key. */
+let pendingLocalStorageTouches = new Map<string, LocalStorageMetadataOptions>();
+let cancelPendingLocalStorageTouchFlush: (() => void) | null = null;
+
 /**
  * Refreshes the timestamp of a localStorage cache entry to track last access time.
  * Used by store persistence setup functions after successful sync reads.
+ *
+ * Touches are collected and written in one idle task, with one manifest write
+ * per namespace: hydration reads many entries at once, and writing the
+ * manifest once per entry made it quadratic.
  */
 export function refreshLocalStorageTimestamp(
   key: string,
   options: LocalStorageMetadataOptions,
 ): void {
-  void localPersistentStorage.runLocked(() => {
-    refreshLocalStorageTimestampUnlocked(key, options);
-  });
+  pendingLocalStorageTouches.set(key, options);
+  cancelPendingLocalStorageTouchFlush ??= scheduleIdleCleanup(
+    flushPendingLocalStorageTouches,
+  );
+}
+
+function flushPendingLocalStorageTouches(): void {
+  cancelPendingLocalStorageTouchFlush = null;
+  const touches = pendingLocalStorageTouches;
+  pendingLocalStorageTouches = new Map();
+
+  void localPersistentStorage
+    .runLocked(() => {
+      const now = Date.now();
+      const namespaceTouches = new Map<string, string[]>();
+
+      for (const [key, options] of touches) {
+        if (shouldThrottleLocalStorageTouch(key, now)) continue;
+
+        if (options.metadata === 'single') {
+          if (localPersistentStorage.touchSingleEntry(key)) {
+            recordLocalStorageTouch(key, now);
+          }
+          continue;
+        }
+
+        const keys = namespaceTouches.get(options.namespacePrefix);
+        if (keys) {
+          keys.push(key);
+        } else {
+          namespaceTouches.set(options.namespacePrefix, [key]);
+        }
+      }
+
+      for (const [namespacePrefix, keys] of namespaceTouches) {
+        for (const key of localPersistentStorage.touchNamespaceEntries(
+          keys,
+          namespacePrefix,
+        )) {
+          recordLocalStorageTouch(key, now);
+        }
+      }
+    })
+    .catch(handleManagedLocalStorageBackgroundError);
 }
 
 /**
@@ -2724,6 +2749,9 @@ export function resetExpirationScanTracking(): void {
   storesWithHandledLocalStorageLeftovers = new Set<string>();
   localStorageExpirationScanScheduled = false;
   localStorageTouchTimestamps = new Map<string, number>();
+  cancelPendingLocalStorageTouchFlush?.();
+  cancelPendingLocalStorageTouchFlush = null;
+  pendingLocalStorageTouches = new Map();
   resetManagedLocalStorageState();
 }
 

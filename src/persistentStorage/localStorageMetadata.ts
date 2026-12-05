@@ -753,18 +753,53 @@ function serializeStoredManifestEntry(
 }
 
 type ManagedLocalStorageManifest = {
-  entries: Map<string | undefined, StoredManagedLocalStorageManifestEntry>;
+  entries: ReadonlyMap<
+    string | undefined,
+    StoredManagedLocalStorageManifestEntry
+  >;
 };
+
+/**
+ * Last parsed version of each manifest, keyed by manifest key and reused while
+ * the stored raw string is unchanged. Hydration reads one manifest entry per
+ * item, so parsing (and validating) the whole manifest on every read made it
+ * quadratic. Matching on the raw content keeps it correct after writes from
+ * any tab; parsed manifests are shared, so they are never mutated.
+ */
+const parsedManifestCache = new Map<
+  string,
+  { raw: string; manifest: ManagedLocalStorageManifest | null }
+>();
 
 function readParsedManifest(
   manifestKey: string,
   io: ManagedLocalStorageIo,
 ): ManagedLocalStorageManifest | null {
-  const parsedManifest = readParsedMetadataJson(
-    manifestKey,
+  const raw = io.getItem(manifestKey);
+  if (raw === null) {
+    parsedManifestCache.delete(manifestKey);
+    return null;
+  }
+
+  const cached = parsedManifestCache.get(manifestKey);
+  if (cached?.raw === raw) return cached.manifest;
+
+  const manifest = parseManifest(manifestKey, raw);
+  parsedManifestCache.set(manifestKey, { raw, manifest });
+  return manifest;
+}
+
+function parseManifest(
+  manifestKey: string,
+  raw: string,
+): ManagedLocalStorageManifest | null {
+  const parsedRaw = rc_parse_json(raw, rc_unknown).unwrapOrNull();
+  if (parsedRaw === null) return null;
+
+  const parsedManifest = rc_parse(
+    parsedRaw,
     managedLocalStorageManifestSchema,
-    io,
-  );
+  ).unwrapOrNull();
   if (!parsedManifest) return null;
 
   const manifestLocation = parseManagedLocalStorageManifestKey(manifestKey);
@@ -1272,6 +1307,41 @@ export function touchManagedLocalStorageNamespacePayload(
   );
 
   return true;
+}
+
+/**
+ * Touches several entries of one namespace with a single manifest read and
+ * write. Returns the payload keys that have a manifest entry and were touched.
+ */
+export function touchManagedLocalStorageNamespacePayloads(
+  payloadKeys: readonly string[],
+  storagePrefix: string,
+  io: ManagedLocalStorageIo = directManagedLocalStorageIo,
+): string[] {
+  const manifestKey = getManagedLocalStorageManifestKeyForPrefix(storagePrefix);
+  const manifest = readParsedManifest(manifestKey, io);
+  if (!manifest) return [];
+
+  const now = Date.now();
+  const nextEntries = new Map(manifest.entries);
+  const touchedPayloadKeys: string[] = [];
+
+  for (const payloadKey of payloadKeys) {
+    const entryKey = getNamespaceEntryKeyForPayload(payloadKey, storagePrefix);
+    if (entryKey === null) continue;
+
+    const currentEntry = nextEntries.get(entryKey);
+    if (!currentEntry) continue;
+
+    nextEntries.set(entryKey, { ...currentEntry, lastAccessAt: now });
+    touchedPayloadKeys.push(payloadKey);
+  }
+
+  if (touchedPayloadKeys.length > 0) {
+    writeManifest(manifestKey, { entries: nextEntries }, io);
+  }
+
+  return touchedPayloadKeys;
 }
 
 export function touchManagedLocalStorageSinglePayload(
@@ -1980,6 +2050,7 @@ export async function runManagedLocalStorageMaintenance({
 
 export function resetManagedLocalStorageState(): void {
   maintenanceCallbacks.clear();
+  parsedManifestCache.clear();
   managedLocalStorageQuotaWritesDisabled = false;
   managedLocalStorageQuotaRecoveryActive = false;
   pendingQuotaWritesDisabledError = null;
