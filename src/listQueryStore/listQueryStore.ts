@@ -90,7 +90,6 @@ import {
   getOrCreateStoreManagerBrowserTabsPresence,
   registerStoreWithManager,
   resolveStoreManagerOfflineSession,
-  validateStoreManagerSessionConsistency,
   type StoreManager,
 } from '../storeManager';
 import { type BrowserTabsPriorityTimings } from '../utils/browserTabsPriority';
@@ -167,6 +166,7 @@ import {
 } from './useMultipleItems';
 import {
   useMultipleListQueries as useMultipleListQueriesHook,
+  type SharedQueryItemsCache,
   UseMultipleListQueriesOptions,
 } from './useMultipleListQueries';
 import {
@@ -1612,15 +1612,10 @@ export function createListQueryStore<
           testOptions.onSessionKeyChanged,
         )
       : storeManager.getSessionKey;
-  const getSessionKeyForRuntime =
-    resolvedOfflineSession === null
-      ? getSessionKeyBase
-      : () =>
-          validateStoreManagerSessionConsistency(
-            id,
-            resolvedOfflineSession,
-            getSessionKeyBase,
-          );
+  // The offline session reads the same `storeManager.getSessionKey`, so the
+  // store doesn't compare both: apps may read cookies or storage in it, and the
+  // hooks call it on every render.
+  const getSessionKeyForRuntime = getSessionKeyBase;
   const errorNormalizer = storeManager.errorNormalizer;
   const resolvedOfflineSessionForPersistentStorage =
     persistentStorageConfig?.offline === undefined
@@ -3639,9 +3634,9 @@ export function createListQueryStore<
    * them when the session enters or leaves offline mode, and, unlike the
    * session status getter, reads nothing that writes state during render.
    */
-  function useIsStoreOfflineMode(): boolean {
+  function useIsStoreOfflineMode(sessionKey: string | false): boolean {
     const isSessionOfflineMode = useOfflineStoreIsOfflineMode({
-      sessionKey: getSessionKeyForRuntime(),
+      sessionKey,
       inactiveScope: id,
     });
 
@@ -3650,6 +3645,8 @@ export function createListQueryStore<
       isOfflineNetworkModeActiveSync(resolvedOfflineConfig?.session.getConfig())
     );
   }
+
+  const sharedQueryItemsCache: SharedQueryItemsCache<ItemState> = new WeakMap();
 
   const useMultipleListQueries: ListQueryUseMultipleListQueriesApi<
     ItemState,
@@ -3674,12 +3671,13 @@ export function createListQueryStore<
     QueryPayload,
     QueryMetadata
   >[] {
+    const sessionKey = getSessionKeyForRuntime();
     const offlineEntities = useOfflineStoreEntities({
-      sessionKey: getSessionKeyForRuntime(),
+      sessionKey,
       inactiveScope: id,
       storeName: resolvedPersistentStorageConfig ? id : undefined,
     });
-    const isStoreOfflineMode = useIsStoreOfflineMode();
+    const isStoreOfflineMode = useIsStoreOfflineMode(sessionKey);
     const offlineOverlaysSelector = useCallback(
       (
         state: Record<string, ListQueryOfflineOverlay<ItemState, ItemPayload>>,
@@ -3732,6 +3730,7 @@ export function createListQueryStore<
       isStoreOfflineMode,
       offlineEntities,
       offlineOverlays,
+      sharedQueryItemsCache,
     );
   };
 
@@ -3771,8 +3770,9 @@ export function createListQueryStore<
     items: ListQueryUseMultipleItemsQuery<ItemPayload, QueryMetadata>[],
     options: UseMultipleItemsOptions<ItemState, Selected> = {},
   ): readonly TSFDUseListItemReturn<Selected, ItemPayload, QueryMetadata>[] {
+    const sessionKey = getSessionKeyForRuntime();
     const offlineEntities = useOfflineStoreEntities({
-      sessionKey: getSessionKeyForRuntime(),
+      sessionKey,
       inactiveScope: id,
       storeName: resolvedPersistentStorageConfig ? id : undefined,
     });
@@ -3787,7 +3787,7 @@ export function createListQueryStore<
     const offlineOverlays = offlineOverlayStore.useSelector(
       offlineOverlaysSelector,
     );
-    const isStoreOfflineMode = useIsStoreOfflineMode();
+    const isStoreOfflineMode = useIsStoreOfflineMode(sessionKey);
 
     return useMultipleItemsHook<
       ItemState,

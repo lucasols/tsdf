@@ -886,20 +886,3 @@ export function resolveStoreManagerOfflineSession(
 
   return offlineSession;
 }
-
-export function validateStoreManagerSessionConsistency(
-  storeName: string,
-  offlineSession: OfflineSession,
-  getSessionKey: () => string | false,
-): string | false {
-  const sessionKey = getSessionKey();
-  const offlineSessionKey = offlineSession.getSessionKey();
-
-  if (sessionKey !== offlineSessionKey) {
-    throw new Error(
-      `[tsdf] Store "${storeName}" is attached to offline session "${offlineSessionKey}" but storeManager.getSessionKey() returned "${sessionKey}"`,
-    );
-  }
-
-  return sessionKey;
-}

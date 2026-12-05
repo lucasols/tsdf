@@ -1,10 +1,15 @@
+import { createLoggerStore } from '@ls-stack/utils/testUtils';
 import { renderHook } from '@testing-library/react';
 import { act } from 'react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { localPersistentStorage } from '../../../src/persistentStorage/storageAdapter';
 import { getPayloadKey } from '../../../src/utils/getPayloadKey';
 import type { ListQueryParams } from '../../mocks/listQueryStoreTestEnv';
-import { advanceTime, flushAllTimers } from '../../utils/genericTestUtils';
+import {
+  advanceTime,
+  flushAllTimers,
+  range,
+} from '../../utils/genericTestUtils';
 import {
   getParsedLocalStorageValue,
   startPersistentStorageOperationCapture,
@@ -1132,5 +1137,76 @@ describe('sync storage efficiency: list-query', () => {
     expect(
       listStoredKeys(`tsdf.${sessionKey}.${storeName}.li.`),
     ).toMatchInlineSnapshot(`['"users||2', '"users||3']`);
+  });
+
+  test('restoring a large cached query writes all its items to the store in one update', async () => {
+    const storeName = 'lq-large-query-hydration';
+    const sessionKey = 'sess1';
+    const usersQuery = { tableId: 'users' };
+    const userIds = range(1, 200);
+
+    // A previous visit persisted a large list, e.g. all users of an org
+    for (const id of userIds) {
+      setCachedItem(storeName, sessionKey, 'users', id, {
+        id,
+        name: `User ${id}`,
+      });
+    }
+    setCachedQuery(
+      storeName,
+      sessionKey,
+      usersQuery,
+      userIds.map((id) => storeItemKey('users', id)),
+    );
+
+    const env = createListQueryEnv({
+      storeName,
+      sessionKey,
+      maxQuerySize: userIds.length,
+      serverData: { users: userIds.map((id) => ({ id, name: `User ${id}` })) },
+    });
+    await settleStartupBackgroundScan();
+
+    // Every store update copies the item records and notifies all
+    // subscribers, so restoring the items one update at a time would cost
+    // O(items²) on startup
+    const storeUpdates = createLoggerStore();
+    const unsubscribe = env.store.subscribe(({ current }) => {
+      storeUpdates.add({
+        items: Object.keys(current.items).length,
+        query: current.queries[getPayloadKey(usersQuery)]?.items.length ?? '-',
+      });
+    });
+
+    const renders = createLoggerStore();
+    renderHook(() => {
+      const { status, items } = env.apiStore.useListQuery(usersQuery);
+      renders.add({ status, items: items.length });
+    });
+
+    await flushAllTimers();
+    unsubscribe();
+
+    // One update restores all the items, and one more the query that lists them
+    expect(storeUpdates.changesSnapshot).toMatchInlineSnapshot(`
+      "
+      -> items: 200 ⋅ query: -
+      -> items: 200 ⋅ query: 200
+      "
+    `);
+    // The cached list shows up as soon as it is restored, and the restored
+    // query is then revalidated in the background
+    expect(renders.changesSnapshot).toMatchInlineSnapshot(`
+      "
+      -> status: success ⋅ items: 200
+      "
+    `);
+    expect(env.timelineString).toMatchInlineSnapshot(`
+      "
+      time   |
+      12.11s | 🔴 >list-fetch-started
+      12.91s | 🔴 <list-fetch-finished (value: {"count":200})
+      "
+    `);
   });
 });

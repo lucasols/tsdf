@@ -2,7 +2,7 @@ import { createLoggerStore } from '@ls-stack/utils/testUtils';
 import { renderHook } from '@testing-library/react';
 import { act } from 'react';
 import { describe, expect, test } from 'vitest';
-import { advanceTime } from '../../utils/genericTestUtils';
+import { advanceTime, range } from '../../utils/genericTestUtils';
 import { startIndexedDbPersistentStorageOperationCapture } from '../../utils/indexedDbPersistentStorageOptimizationTestUtils';
 import { createIndexedDbPersistentStorageTestStore } from '../../utils/indexedDbPersistentStorageTestStore';
 import {
@@ -1214,5 +1214,81 @@ describe('indexeddb async storage efficiency: list-query', () => {
     expect(evictionOperations).not.toContain('entries.getMany');
     expect(mockAdapter.payloadGetRequests).toMatchInlineSnapshot(`[]`);
     expect(mockAdapter.payloadGetManyRequests).toMatchInlineSnapshot(`[]`);
+  });
+
+  test('restoring a large cached query writes all its items to the store in one update', async () => {
+    const storeName = 'lq-large-query-hydration';
+    const sessionKey = 'sess1';
+    const usersQuery = { tableId: 'users' };
+    const userIds = range(1, 200);
+    const mockAdapter = createIndexedDbPersistentStorageTestStore();
+    const listQueryScope = mockAdapter.scope(storeName, sessionKey);
+
+    // A previous visit persisted a large list, e.g. all users of an org (kept
+    // to 200 items because the fake IndexedDB used in tests gets slow with
+    // more entries)
+    for (const id of userIds) {
+      listQueryScope.listQuery.seedItem('users', id, {
+        id,
+        name: `User ${id}`,
+      });
+    }
+    listQueryScope.listQuery.seedQuery(
+      usersQuery,
+      userIds.map((id) => storeItemKey('users', id)),
+    );
+
+    const env = createListQueryEnv({
+      storeName,
+      sessionKey,
+      maxQuerySize: userIds.length,
+      serverData: { users: userIds.map((id) => ({ id, name: `User ${id}` })) },
+    });
+    await settleStartupBackgroundScan(mockAdapter);
+
+    // Every store update copies the item records and notifies all
+    // subscribers, so restoring the items one update at a time would cost
+    // O(items²) on startup
+    const storeUpdates = createLoggerStore();
+    const unsubscribe = env.store.subscribe(({ current }) => {
+      storeUpdates.add({
+        items: Object.keys(current.items).length,
+        query:
+          current.queries[listQueryScope.listQuery.queryKey(usersQuery)]?.items
+            .length ?? '-',
+      });
+    });
+
+    const renders = createLoggerStore();
+    renderHook(() => {
+      const { status, items } = env.apiStore.useListQuery(usersQuery);
+      renders.add({ status, items: items.length });
+    });
+
+    await settleIndexedDbStorage();
+    unsubscribe();
+
+    // One update restores all the items, and one more the query that lists them
+    expect(storeUpdates.changesSnapshot).toMatchInlineSnapshot(`
+      "
+      -> items: 200 ⋅ query: -
+      -> items: 200 ⋅ query: 200
+      "
+    `);
+    // The cached list shows up as soon as it is restored, and the restored
+    // query is then revalidated in the background
+    expect(renders.changesSnapshot).toMatchInlineSnapshot(`
+      "
+      -> status: loading ⋅ items: 0
+      -> status: success ⋅ items: 200
+      "
+    `);
+    expect(env.timelineString).toMatchInlineSnapshot(`
+      "
+      time    |
+      12.621s | 🔴 >list-fetch-started
+      13.421s | 🔴 <list-fetch-finished (value: {"count":200})
+      "
+    `);
   });
 });

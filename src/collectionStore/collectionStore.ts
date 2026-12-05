@@ -90,7 +90,6 @@ import {
   getOrCreateStoreManagerBrowserTabsPresence,
   registerStoreWithManager,
   resolveStoreManagerOfflineSession,
-  validateStoreManagerSessionConsistency,
   type StoreManager,
 } from '../storeManager';
 import { type BrowserTabsPriorityTimings } from '../utils/browserTabsPriority';
@@ -1085,15 +1084,10 @@ export function createCollectionStore<
           testOptions.onSessionKeyChanged,
         )
       : storeManager.getSessionKey;
-  const getSessionKeyForRuntime =
-    resolvedOfflineSession === null
-      ? getSessionKeyBase
-      : () =>
-          validateStoreManagerSessionConsistency(
-            id,
-            resolvedOfflineSession,
-            getSessionKeyBase,
-          );
+  // The offline session reads the same `storeManager.getSessionKey`, so the
+  // store doesn't compare both: apps may read cookies or storage in it, and the
+  // hooks call it on every render.
+  const getSessionKeyForRuntime = getSessionKeyBase;
   const errorNormalizer = storeManager.errorNormalizer;
   const resolvedOfflineSessionForPersistentStorage =
     persistentStorageConfig?.offline === undefined
