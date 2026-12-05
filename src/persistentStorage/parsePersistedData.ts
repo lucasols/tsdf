@@ -18,8 +18,28 @@ import type {
 } from './types';
 import { validatePayloadWithSchema } from './validatePayloadWithSchema';
 import { validateWithSchema } from './validateWithSchema';
+import {
+  rememberValidatedValue,
+  wasValidatedWith,
+} from './validateWithSchema.typeGuards';
 
 const persistedDocumentDataSchema = rc_object({ data: rc_unknown });
+
+/**
+ * Validates stored data, returning data this module already validated with the
+ * same schema as is: a restore validates an entry's data when its storage
+ * codec reads it, and the store then parses that same data again
+ */
+function validateOnceWithSchema<T>(
+  schema: PersistentStorageSchema<T>,
+  value: unknown,
+): T | null {
+  if (wasValidatedWith(value, schema)) return value;
+
+  const validated = validateWithSchema(schema, value);
+  if (validated !== null) rememberValidatedValue(validated, schema);
+  return validated;
+}
 
 const persistedCollectionItemDataSchema = rc_object({
   data: rc_unknown,
@@ -64,10 +84,10 @@ export function parsePersistedStoreData<TFinal, TStorage = unknown>(
   schema: NormalizedPersistentStorageDataSchema<TFinal, TStorage>,
 ): TFinal | null {
   if (schema.mode === 'direct') {
-    return validateWithSchema(schema.storeSchema, value);
+    return validateOnceWithSchema(schema.storeSchema, value);
   }
 
-  const persistedData = validateWithSchema(schema.storageSchema, value);
+  const persistedData = validateOnceWithSchema(schema.storageSchema, value);
   if (persistedData === null) return null;
 
   try {
@@ -85,10 +105,10 @@ function validatePersistedStoreDataValue<TFinal, TStorage = unknown>(
   schema: NormalizedPersistentStorageDataSchema<TFinal, TStorage>,
 ): PersistedStoreDataValue<TFinal, TStorage> | null {
   if (schema.mode === 'direct') {
-    return validateWithSchema(schema.storeSchema, value);
+    return validateOnceWithSchema(schema.storeSchema, value);
   }
 
-  return validateWithSchema(schema.storageSchema, value);
+  return validateOnceWithSchema(schema.storageSchema, value);
 }
 
 export function convertStoreDataForPersistence<TFinal, TStorage = unknown>(

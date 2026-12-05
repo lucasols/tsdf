@@ -647,6 +647,21 @@ export function setupListQueryPersistence<
   const pendingItemPreloads = new Map<string, Promise<boolean>>();
   const pendingQueryPreloads = new Map<string, Promise<boolean>>();
   const itemSnapshotByKey = new Map<string, string>();
+  // The item parsed from each kept snapshot, until the item is restored into
+  // the state: a restore reads it once for the persisted fallback shown on the
+  // first render and again when it restores the item, and each read would
+  // otherwise parse and validate the snapshot again
+  const parsedItemBySnapshotKey = new Map<
+    string,
+    {
+      itemState: {
+        item: ItemState;
+        itemQuery: TSDFItemQuery<ItemPayload>;
+        loadedFields: ItemLoadedFields | undefined;
+      };
+      snapshot: string;
+    }
+  >();
   const querySnapshotByKey = new Map<string, string>();
   const itemSizeBytesByKey = new Map<string, number>();
   const querySizeBytesByKey = new Map<string, number>();
@@ -1442,6 +1457,7 @@ export function setupListQueryPersistence<
   function forgetPersistedItem(itemKey: string): void {
     hydratedPersistedItemKeys.delete(itemKey);
     itemSnapshotByKey.delete(itemKey);
+    parsedItemBySnapshotKey.delete(itemKey);
     itemSizeBytesByKey.delete(itemKey);
     knownPersistedItemKeys?.delete(itemKey);
   }
@@ -1535,6 +1551,7 @@ export function setupListQueryPersistence<
 
     for (const [itemKey] of entries) {
       storageRestoredItemKeys.add(itemKey);
+      parsedItemBySnapshotKey.delete(itemKey);
     }
     suppressedPersistedStateFlushes++;
     storeRef.produceState((draft) => {
@@ -1596,11 +1613,16 @@ export function setupListQueryPersistence<
     const snapshot = itemSnapshotByKey.get(itemKey);
     if (!snapshot) return undefined;
 
+    const parsed = parsedItemBySnapshotKey.get(itemKey);
+    if (parsed?.snapshot === snapshot) return parsed.itemState;
+
     const itemState = parseHydratedItemSnapshot(snapshot);
     if (!itemState) {
       forgetPersistedItem(itemKey);
+      return undefined;
     }
 
+    parsedItemBySnapshotKey.set(itemKey, { itemState, snapshot });
     return itemState;
   }
 
@@ -1687,6 +1709,10 @@ export function setupListQueryPersistence<
       namespacePrefix: prefix,
     });
     rememberHydratedItem(itemKey, cacheEntry.data);
+    const snapshot = itemSnapshotByKey.get(itemKey);
+    if (snapshot !== undefined) {
+      parsedItemBySnapshotKey.set(itemKey, { itemState, snapshot });
+    }
     return itemState;
   }
 
@@ -4485,6 +4511,7 @@ export function setupListQueryPersistence<
     knownPersistedQueryKeys = null;
     itemSizeBytesByKey.clear();
     querySizeBytesByKey.clear();
+    parsedItemBySnapshotKey.clear();
     suppressedPersistedStateFlushes = 0;
     clearSaveTimer();
     unsubscribe?.();
@@ -4514,6 +4541,7 @@ export function setupListQueryPersistence<
     knownPersistedQueryKeys = null;
     suppressedPersistedStateFlushes = 0;
     itemSnapshotByKey.clear();
+    parsedItemBySnapshotKey.clear();
     querySnapshotByKey.clear();
     itemSizeBytesByKey.clear();
     querySizeBytesByKey.clear();

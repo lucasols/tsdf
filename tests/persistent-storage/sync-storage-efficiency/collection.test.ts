@@ -29,6 +29,8 @@ import {
   sumPersistedEntryBytes,
   setupSyncStorageEfficiencyTestSuite,
   waitForScheduledCleanup,
+  withValidationCounter,
+  wrappedCollectionItemSchema,
 } from './shared';
 
 setupSyncStorageEfficiencyTestSuite();
@@ -38,6 +40,40 @@ afterEach(() => {
 });
 
 describe('sync storage efficiency: collection', () => {
+  test('restoring cached items validates each stored item once', () => {
+    const storeName = 'collection-validate-once';
+    const itemIds = ['1', '2', '3'];
+
+    // A previous visit persisted these items
+    for (const id of itemIds) {
+      setCachedCollectionItem(storeName, 'session1', id, {
+        value: { id, name: `Item ${id}` },
+      });
+    }
+
+    const itemValidation = withValidationCounter(wrappedCollectionItemSchema);
+    const env = createCollectionEnv({
+      storeName,
+      schema: itemValidation.schema,
+    });
+
+    // The first render shows the persisted items, and the mount restores them
+    // into the store. Both use the items read from storage: each item used to
+    // be validated five times, when read from storage, again by the store,
+    // and again each time the restore parsed the copy it keeps
+    const { result } = renderHook(() =>
+      env.apiStore.useMultipleItems(
+        itemIds.map((id) => ({ payload: id })),
+        { disableRefetchOnMount: true },
+      ),
+    );
+
+    expect(result.current.map((item) => item.status)).toMatchInlineSnapshot(
+      `['success', 'success', 'success']`,
+    );
+    expect(itemValidation.getValidations()).toBe(itemIds.length);
+  });
+
   test('maintenance rechecks refreshed items after reacquiring its lock in the same idle deadline', async () => {
     const storeName = 'collection-same-deadline-refresh';
     const sessionKey = 'sess1';
