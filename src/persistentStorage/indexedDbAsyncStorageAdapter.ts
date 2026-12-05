@@ -22,6 +22,7 @@ import {
   normalizeStaticPolicy,
   parsePersistedAsyncNamespaceKind,
   parseAsyncStorageRecordKey,
+  parseProtectedRef,
   serializeProtectedRef,
 } from './asyncStorageShared';
 import { serializeJsonForStorage } from './persistenceUtils';
@@ -1796,12 +1797,37 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
     });
   }
 
+  /**
+   * Makes the entries of `protectedKeys` the only offline-protected entries of
+   * the session. Only the currently protected entries (through the
+   * `byScopeOfflineProtected` index) and the entries to protect are read, so
+   * the cost doesn't grow with the number of cached entries, whose values are
+   * expensive to deserialize.
+   */
   async syncSessionProtectedKeys(
     sessionKey: string,
     protectedKeys: Iterable<string>,
   ): Promise<void> {
     return this.#withConnection(async (database) => {
       const nextProtectedKeys = new Set(protectedKeys);
+      const entryKeysToProtectByScopeId = new Map<string, string[]>();
+      for (const ref of nextProtectedKeys) {
+        const parsedRef = parseProtectedRef(ref);
+        if (parsedRef === null || parsedRef.sessionKey !== sessionKey) continue;
+
+        const scopeId = createScopeId(
+          parsedRef.sessionKey,
+          parsedRef.storeName,
+          parsedRef.kind,
+        );
+        const entryKeys = entryKeysToProtectByScopeId.get(scopeId);
+        if (entryKeys) {
+          entryKeys.push(parsedRef.key);
+        } else {
+          entryKeysToProtectByScopeId.set(scopeId, [parsedRef.key]);
+        }
+      }
+
       const transaction = database.transaction(
         [INDEXED_DB_ENTRY_STORE, INDEXED_DB_NAMESPACE_POLICY_STORE],
         'readwrite',
@@ -1814,31 +1840,57 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
 
       await iterateCursor(
         watch,
-        policyStore.index('bySession').openCursor(IDBKeyRange.only(sessionKey)),
+        policyStore
+          .index('bySession')
+          .openKeyCursor(IDBKeyRange.only(sessionKey)),
         async (scopeCursor) => {
           const scope = getScopeFromPrimaryKey(scopeCursor.primaryKey);
           if (scope === null) return;
 
+          // Unprotects the protected entries that are no longer in the set
           await iterateCursor(
             watch,
-            store.openCursor(createScopeKeyRange(scope)),
+            store
+              .index('byScopeOfflineProtected')
+              .openCursor(createScopeOfflineProtectedRange(scope)),
             (cursor) => {
               const record = cursor.value;
               const entryKey = getEntryKeyFromPrimaryKey(cursor.primaryKey);
               if (!isValidEntryRecord(record) || entryKey === null) return;
-              const entryRecord = toEntryRecordValue(record);
 
               const ref = serializeProtectedRef({ ...scope, key: entryKey });
-              const shouldProtect = nextProtectedKeys.has(ref);
-              if ((entryRecord.o === 1) === shouldProtect) return;
+              if (nextProtectedKeys.has(ref)) return;
 
-              const nextRecord = {
-                ...entryRecord,
-                ...(shouldProtect ? { o: 1 as const } : { o: undefined }),
-              } satisfies IndexedDbEntryRecord;
-              cursor.update(nextRecord);
+              cursor.update({
+                ...toEntryRecordValue(record),
+                o: undefined,
+              } satisfies IndexedDbEntryRecord);
             },
           );
+
+          // Protects the entries of the set that aren't protected yet
+          const scopeId = createScopeId(
+            scope.sessionKey,
+            scope.storeName,
+            scope.kind,
+          );
+          for (const entryKey of entryKeysToProtectByScopeId.get(scopeId) ??
+            []) {
+            const request = store.get(createEntryPrimaryKey(scope, entryKey));
+            request.onsuccess = () => {
+              watch.progressed();
+              const record: unknown = request.result;
+              if (!isValidEntryRecord(record)) return;
+
+              const entryRecord = toEntryRecordValue(record);
+              if (entryRecord.o === 1) return;
+
+              store.put(
+                { ...entryRecord, o: 1 } satisfies IndexedDbEntryRecord,
+                createEntryPrimaryKey(scope, entryKey),
+              ).onsuccess = watch.progressed;
+            };
+          }
         },
       );
       await transactionDone(transaction, watch);

@@ -10,7 +10,7 @@ import {
   type IndexedDbPersistentStorageOperation,
 } from '../../src/persistentStorage/indexedDbAsyncStorageAdapter';
 import type { AsyncStorageNamespaceCommitConditionalRemove } from '../../src/persistentStorage/types';
-import { pick } from '../utils/genericTestUtils';
+import { pick, range } from '../utils/genericTestUtils';
 import { getParsedIndexedDbRecordData } from '../utils/indexedDbPersistentStorageOptimizationTestUtils';
 import { createIndexedDbPersistentStorageTestStore } from '../utils/indexedDbPersistentStorageTestStore';
 
@@ -257,6 +257,65 @@ describe('indexeddb persistent storage adapter', () => {
       type: 'syncSessionProtectedKeys'
       values: ['["sess1","protected-doc","d","document"]']
     `);
+
+    adapter.resetForTests?.();
+  });
+
+  test('syncing the protected keys visits only the protected entries, not every cached entry', async () => {
+    const { adapter } = createIndexedDbPersistentStorageForTests({
+      databaseName: `tsdf-idb-protected-sync-${Math.random().toString(36).slice(2, 10)}`,
+    });
+    const scope = {
+      kind: 'listQuery.item',
+      sessionKey: 'sess1',
+      storeName: 'many-items',
+    } as const;
+    const namespace = adapter.openNamespace<{ value: number }, { o?: true }>(
+      scope,
+    );
+    const ref = (key: string) => serializeProtectedRef({ ...scope, key });
+
+    // 200 cached entries, of which `item-1` and `item-2` hold offline work
+    await namespace.commit({
+      upserts: range(1, 200).map((id) => ({
+        key: `item-${id}`,
+        value: { value: id },
+        version: 1,
+        ...(id <= 2 ? { metadata: { o: true as const } } : {}),
+      })),
+    });
+
+    // The sync runs on every load with pending offline work. Reading every
+    // cached entry (and deserializing its value) to compare keys made it one of
+    // the most expensive startup steps for large caches.
+    const cursorContinue = vi.spyOn(IDBCursor.prototype, 'continue');
+    const entryGet = vi.spyOn(IDBObjectStore.prototype, 'get');
+
+    // `item-1` is no longer protected, `item-2` stays, `item-3` becomes protected
+    await adapter.syncSessionProtectedKeys(
+      'sess1',
+      [ref('item-2'), ref('item-3')],
+      [ref('item-1'), ref('item-2')],
+    );
+
+    const visited = {
+      cursorSteps: cursorContinue.mock.calls.length,
+      directReads: entryGet.mock.calls.length,
+    };
+    cursorContinue.mockRestore();
+    entryGet.mockRestore();
+
+    // One cursor step for the session's scope and two for the entries that
+    // were protected, plus a direct read of each entry of the new set
+    expect(visited).toMatchInlineSnapshot(`
+      cursorSteps: 3
+      directReads: 2
+    `);
+    expect(
+      [...(await adapter.readProtectedStorageKeys('sess1'))].sort(),
+    ).toMatchInlineSnapshot(
+      `['["sess1","many-items","li","item-2"]', '["sess1","many-items","li","item-3"]']`,
+    );
 
     adapter.resetForTests?.();
   });
