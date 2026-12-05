@@ -6,6 +6,7 @@ import { rc_number, rc_object, rc_string } from 'runcheck';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import type { PartialResourcesConfig } from '../../src/listQueryStore/types';
 import { isOfflineStoreError, type StoreError } from '../../src/main';
+import { resetExpirationScanTracking } from '../../src/persistentStorage/persistentStorageManager';
 import type { PersistentStorageSchema } from '../../src/persistentStorage/types';
 import { createStoreManager } from '../../src/storeManager';
 import { createOfflineNetworkMock } from '../../src/testing';
@@ -378,6 +379,49 @@ test('when the app starts offline, startup cleanup keeps an expired document cac
       status: 'success'
   `);
   expect(env.serverMock.fetchHistory).toMatchInlineSnapshot(`[]`);
+});
+
+test('when the app starts online with no offline work queued, startup cleanup removes an expired document cache', async () => {
+  // Offline support protects cached data only while queued offline work
+  // depends on it. With nothing queued, an offline-enabled document expires
+  // like any other cached entry.
+  // A fresh page load, whose startup cleanup hasn't run yet
+  resetExpirationScanTracking();
+  const staleTimestamp = TEST_INITIAL_TIME - 8 * 24 * 60 * 60 * 1000;
+  const sessionKey = 'online-expired-document-session';
+  const storeName = 'online-expired-document';
+  const persistedStore = createMockLocalStorageStore({
+    storeName,
+    sessionKey,
+    initialState: {
+      document: { data: { value: 1 }, timestamp: staleTimestamp },
+    },
+  });
+
+  createDocumentStoreTestEnv(2, {
+    id: storeName,
+    getSessionKey: () => sessionKey,
+    storeManager: createStoreManager({
+      errorNormalizer: normalizeError,
+      getSessionKey: () => sessionKey,
+      offlineSession: { network: network.config },
+    }),
+    persistentStorage: {
+      adapter: 'local-sync',
+      schema: docSchema,
+      offline: { operations: {} },
+    },
+  });
+  await flushAllTimers();
+
+  // The startup sweep removes the expired entry. The document used to be
+  // protected from expiry whenever offline support was enabled, so it was
+  // kept forever.
+  await waitForScheduledCleanup();
+
+  expect(
+    persistedStore.has(persistedStore.document.storageKey()),
+  ).toMatchInlineSnapshot(`"❌"`);
 });
 
 test('when a loaded collection item refetches while offline, it keeps the last successful item as a success state', async () => {
