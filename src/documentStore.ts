@@ -875,7 +875,10 @@ export function createDocumentStore<
               focusLifecycle.flushPendingReconnectRevalidate();
               invalidateData('highPriority');
             },
-            getProtectedCacheKeys: () => {
+            getProtectedCacheKeys: (entityRefs) => {
+              // Like other stores, the document is protected only while offline
+              // work references it
+              if (entityRefs.length === 0) return [];
               const sessionKey = getSessionKeyForRuntime();
               if (sessionKey === false) return [];
               return [

@@ -498,8 +498,9 @@ describe('store moves from local-sync to an async adapter', () => {
     `);
 
     // With nothing left to replay, moving to the async adapter again removes
-    // every localStorage entry of the store. Only the session offline status
-    // (always kept in localStorage) remains.
+    // every localStorage entry of the store. The session offline status is
+    // removed too: with nothing queued or protected and the session online,
+    // there is nothing for it to keep.
     restartApp(rolledBackCounter);
     const counter = createOfflineCounterEnv(
       opfsPersistentStorage,
@@ -509,12 +510,9 @@ describe('store moves from local-sync to an async adapter', () => {
     await flushAllTimers();
 
     expect(getLocalStorageTree()).toMatchInlineSnapshot(`
-      "tsdf (0.33 kb)
+      "tsdf (0.16 kb)
       ├ _am.g (0.10 kb)
-      ├ _m (0.13 kb)
-      │ ├ g (0.04 kb)
-      │ └ r.s:sess1._o_.s.m (0.09 kb)
-      └ sess1._o_.s (0.09 kb)"
+      └ _m.g (0.05 kb)"
     `);
     expect(persistentStorageErrors).toMatchInlineSnapshot(`[]`);
   });

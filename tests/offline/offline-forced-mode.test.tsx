@@ -566,11 +566,14 @@ test('reloading right after awaiting the release of forced offline mode boots on
 
   // The release only resolved after the ping confirmed the network is up, so
   // the reloaded app boots online instead of finding a leftover "network down"
-  // status in storage (which it would only leave after a recovery check).
+  // status in storage (which it would only leave after a recovery check). With
+  // nothing queued, the session stored no status at all: the reloaded app
+  // boots like a first visit, with network detection not yet enabled until
+  // its config applies.
   expect(await releaseAndReload).toMatchInlineSnapshot(`
     isForcedOffline: '❌'
     isOfflineMode: '❌'
-    network: { active: '❌', enabled: '✅' }
+    network: { active: '❌', enabled: '❌' }
   `);
 
   await flushAllTimers();
