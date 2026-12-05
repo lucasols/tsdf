@@ -3311,6 +3311,13 @@ export function setupListQueryPersistence<
 
     if (localStorageAdapter !== null || hasIgnoreItemFilter) {
       const tasks: Promise<unknown>[] = [];
+      // Item changes go to storage in one commit: saving them one by one
+      // reads and rewrites the whole items manifest once per item
+      const itemRemoves: string[] = [];
+      const itemUpserts: Array<{
+        data: PersistedListQueryItemData<ItemState | StorageState>;
+        key: string;
+      }> = [];
       const nextItemKeys = new Set<string>();
       const nextQueryKeys = new Set<string>();
       const removedItemKeys = new Set<string>();
@@ -3483,7 +3490,7 @@ export function setupListQueryPersistence<
 
         if (item === null || itemQuery == null) {
           if (previousKnownLocalItemKeys.has(itemKey)) {
-            tasks.push(itemNamespace.remove(itemKey));
+            itemRemoves.push(itemKey);
             forgetPersistedItem(itemKey);
             removedItemKeys.add(itemKey);
           }
@@ -3492,7 +3499,7 @@ export function setupListQueryPersistence<
 
         if (shouldIgnoreItem(itemQuery.payload)) {
           if (previousKnownLocalItemKeys.has(itemKey)) {
-            tasks.push(itemNamespace.remove(itemKey));
+            itemRemoves.push(itemKey);
             forgetPersistedItem(itemKey);
             removedItemKeys.add(itemKey);
           }
@@ -3502,7 +3509,7 @@ export function setupListQueryPersistence<
         const isQueryReferenced = queryReferencedItemKeys.has(itemKey);
         if (isQueryReferenced && !persistedQueryItemKeys.has(itemKey)) {
           if (previousKnownLocalItemKeys.has(itemKey)) {
-            tasks.push(itemNamespace.remove(itemKey));
+            itemRemoves.push(itemKey);
             forgetPersistedItem(itemKey);
             removedItemKeys.add(itemKey);
           }
@@ -3569,7 +3576,7 @@ export function setupListQueryPersistence<
           );
         }
         hydratedPersistedItemKeys.add(itemKey);
-        tasks.push(itemNamespace.save(itemKey, nextValue));
+        itemUpserts.push({ data: nextValue, key: itemKey });
       }
 
       for (const itemKey of previousKnownLocalItemKeys) {
@@ -3577,7 +3584,7 @@ export function setupListQueryPersistence<
         if (persistedQueryItemKeys.has(itemKey)) continue;
         if (!hydratedPersistedItemKeys.has(itemKey)) continue;
 
-        tasks.push(itemNamespace.remove(itemKey));
+        itemRemoves.push(itemKey);
         forgetPersistedItem(itemKey);
         removedItemKeys.add(itemKey);
       }
@@ -3599,6 +3606,12 @@ export function setupListQueryPersistence<
         if (state.items[itemKey] == null) {
           budgetEvictedItemRecency.delete(itemKey);
         }
+      }
+
+      if (itemRemoves.length > 0 || itemUpserts.length > 0) {
+        tasks.push(
+          itemNamespace.commit({ removes: itemRemoves, upserts: itemUpserts }),
+        );
       }
 
       await Promise.all(tasks);

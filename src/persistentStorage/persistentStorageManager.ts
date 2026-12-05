@@ -24,6 +24,7 @@ import {
   resetManagedLocalStorageState,
   setManagedLocalStorageEntryOfflineProtected,
   takePendingQuotaWritesDisabledError,
+  type ManagedLocalStorageNamespaceUpsert,
 } from './localStorageMetadata';
 import { getSessionProtectedKeysSnapshot } from './offline/sessionProtectionRegistry';
 import type { OfflineSessionConfig } from './offline/types';
@@ -1416,13 +1417,13 @@ export function createPersistentStorageNamespaceHandle<
       );
 
       await runLocalStorageMutation(() => {
-        for (const entryKey of args.removes ?? []) {
-          localPersistentStorage.remove(`${prefix}${entryKey}`, {
-            metadata: 'namespace',
-            namespacePrefix: prefix,
-          });
+        const removes = args.removes ?? [];
+        for (const entryKey of removes) {
+          localPersistentStorage.remove(`${prefix}${entryKey}`);
         }
 
+        const upsertedKeys = new Set<string>();
+        const manifestUpserts: ManagedLocalStorageNamespaceUpsert[] = [];
         for (const upsert of args.upserts ?? []) {
           const key = `${prefix}${upsert.key}`;
           const timestamp = touchTimestamps.get(upsert.key) ?? now;
@@ -1432,8 +1433,8 @@ export function createPersistentStorageNamespaceHandle<
           );
 
           const { sizeBytes } = localPersistentStorage.write(key, entry);
-          localPersistentStorage.upsertNamespaceEntry({
-            storagePrefix: prefix,
+          upsertedKeys.add(upsert.key);
+          manifestUpserts.push({
             entryKey: upsert.key,
             lastAccessAt: timestamp,
             sizeBytes,
@@ -1445,20 +1446,30 @@ export function createPersistentStorageNamespaceHandle<
                 currentMeta,
               ),
           });
-          recordLocalStorageTouch(key, timestamp);
         }
 
-        for (const touch of args.touches ?? []) {
-          if ((args.upserts ?? []).some((upsert) => upsert.key === touch.key)) {
-            continue;
-          }
+        // One manifest read and write for the whole commit: per-entry
+        // updates reparse and rewrite the whole manifest for every item
+        const touchedKeys = localPersistentStorage.applyNamespaceChanges(
+          prefix,
+          removes,
+          manifestUpserts,
+          (args.touches ?? [])
+            .map((touch) => touch.key)
+            .filter((entryKey) => !upsertedKeys.has(entryKey)),
+        );
 
-          const key = `${prefix}${touch.key}`;
-          if (!localPersistentStorage.touchNamespaceEntry(key, prefix)) {
-            continue;
-          }
-
-          recordLocalStorageTouch(key, touch.lastAccessAt ?? now);
+        for (const upsert of manifestUpserts) {
+          recordLocalStorageTouch(
+            `${prefix}${upsert.entryKey}`,
+            upsert.lastAccessAt,
+          );
+        }
+        for (const entryKey of touchedKeys) {
+          recordLocalStorageTouch(
+            `${prefix}${entryKey}`,
+            touchTimestamps.get(entryKey) ?? now,
+          );
         }
       });
       // A write dropped without throwing (writes disabled by another one while

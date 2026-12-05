@@ -556,6 +556,7 @@ function writeMetadataJson(
 }
 
 function removeMetadataJson(key: string, io: ManagedLocalStorageIo): void {
+  parsedManifestCache.delete(key);
   io.removeItem(key);
 }
 
@@ -578,6 +579,7 @@ function removeManifestJson(
   manifestKey: string,
   io: ManagedLocalStorageIo,
 ): void {
+  parsedManifestCache.delete(manifestKey);
   if (io.queueManifestWrite) {
     io.queueManifestWrite(manifestKey, null);
     return;
@@ -1307,6 +1309,66 @@ export function touchManagedLocalStorageNamespacePayload(
   );
 
   return true;
+}
+
+export type ManagedLocalStorageNamespaceUpsert = {
+  entryKey: string;
+  lastAccessAt: number;
+  sizeBytes: number;
+  mergeMeta: (
+    currentMeta: StoredManagedLocalStorageManifestEntry['meta'],
+  ) => unknown;
+};
+
+/**
+ * Applies the manifest side of a namespace commit (removed entries, upserted
+ * entries, then touches of existing entries not upserted) with a single
+ * manifest read and write, instead of one per entry. Payload writes and
+ * removals are done by the caller. Returns the touched entry keys.
+ */
+export function applyManagedLocalStorageNamespaceChanges(
+  storagePrefix: string,
+  removes: readonly string[],
+  upserts: readonly ManagedLocalStorageNamespaceUpsert[],
+  touches: readonly string[],
+  io: ManagedLocalStorageIo = directManagedLocalStorageIo,
+): string[] {
+  const manifestKey = getManagedLocalStorageManifestKeyForPrefix(storagePrefix);
+  const manifest = readManifest(manifestKey, io);
+  const nextEntries = new Map(manifest.entries);
+  let changed = false;
+
+  for (const entryKey of removes) {
+    if (nextEntries.delete(entryKey)) changed = true;
+  }
+
+  for (const upsert of upserts) {
+    const currentEntry = nextEntries.get(upsert.entryKey);
+    nextEntries.set(upsert.entryKey, {
+      entryKey: upsert.entryKey,
+      lastAccessAt: upsert.lastAccessAt,
+      sizeBytes: upsert.sizeBytes,
+      meta: upsert.mergeMeta(currentEntry?.meta),
+    });
+    changed = true;
+  }
+
+  const now = Date.now();
+  const touchedEntryKeys: string[] = [];
+  for (const entryKey of touches) {
+    const currentEntry = nextEntries.get(entryKey);
+    if (!currentEntry) continue;
+
+    nextEntries.set(entryKey, { ...currentEntry, lastAccessAt: now });
+    touchedEntryKeys.push(entryKey);
+    changed = true;
+  }
+
+  if (changed) {
+    writeManifest(manifestKey, { entries: nextEntries }, io);
+  }
+
+  return touchedEntryKeys;
 }
 
 /**

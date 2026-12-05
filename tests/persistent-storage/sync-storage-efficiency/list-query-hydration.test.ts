@@ -1281,9 +1281,11 @@ describe('sync storage efficiency: list-query', () => {
 
     // Reading or writing the whole manifest once per item made hydration
     // quadratic (30 items took 90 parses and 30 writes): 10x the items must
-    // not mean more manifest work. The parse count is 0 when the startup scan
-    // already parsed the same manifest, and the one write saves the last
-    // access time of all the restored items.
+    // not mean more manifest work. The one-off startup scan runs when the
+    // first store is created and already parses the 30-item manifest, so that
+    // case reads it from the cache. The 300-item manifest is seeded after the
+    // scan, so its first read parses it once. In both cases the one write
+    // saves the last access time of all the restored items.
     expect(await countManifestWorkWhileHydrating(30)).toMatchInlineSnapshot(`
       manifestParses: 0
       manifestWrites: 1
@@ -1293,6 +1295,75 @@ describe('sync storage efficiency: list-query', () => {
       manifestParses: 1
       manifestWrites: 1
       restored: 300
+    `);
+  });
+
+  test('saving a fetched list of many items reads and writes the storage manifest a constant number of times', async () => {
+    const usersQuery = { tableId: 'users' };
+
+    /**
+     * Fetches a list of `itemCount` items into an empty store and counts how
+     * often the items' manifest is parsed and written while the fetched items
+     * are saved to storage.
+     */
+    async function countManifestWorkWhileSaving(itemCount: number) {
+      const storeName = `lq-manifest-commit-${itemCount}`;
+      const env = createListQueryEnv({
+        storeName,
+        sessionKey: 'sess1',
+        maxItemBytes: 1024 * 1024,
+        maxQuerySize: itemCount,
+        defaultQuerySize: itemCount,
+        serverData: {
+          users: range(1, itemCount).map((id) => ({ id, name: `User ${id}` })),
+        },
+      });
+      await settleStartupBackgroundScan();
+
+      const originalJsonParse = JSON.parse;
+      let manifestParses = 0;
+      const jsonParseSpy = vi
+        .spyOn(JSON, 'parse')
+        .mockImplementation((text: string, reviver) => {
+          if (text.startsWith('{"e":')) manifestParses++;
+          const parsed: unknown = originalJsonParse(text, reviver);
+          return parsed;
+        });
+      const originalSetItem = localStorage.setItem.bind(localStorage);
+      let manifestWrites = 0;
+      const setItemSpy = vi
+        .spyOn(localStorage, 'setItem')
+        .mockImplementation((key: string, value: string) => {
+          if (key.startsWith('tsdf._m.r.')) manifestWrites++;
+          originalSetItem(key, value);
+        });
+
+      env.scheduleFetch('highPriority', usersQuery);
+      await flushInvalidationPersistence();
+
+      jsonParseSpy.mockRestore();
+      setItemSpy.mockRestore();
+
+      return {
+        saved: listStoredKeys(`tsdf.sess1.${storeName}.li.`).length,
+        manifestParses,
+        manifestWrites,
+      };
+    }
+
+    // Saving the items one by one reparsed and rewrote the whole manifest for
+    // every item (30 items took 29 parses): now they are saved in one commit
+    // that writes the manifest once, so 10x the items doesn't mean more
+    // manifest work. The store starts empty, so there is no manifest to parse.
+    expect(await countManifestWorkWhileSaving(30)).toMatchInlineSnapshot(`
+      manifestParses: 0
+      manifestWrites: 1
+      saved: 30
+    `);
+    expect(await countManifestWorkWhileSaving(300)).toMatchInlineSnapshot(`
+      manifestParses: 0
+      manifestWrites: 1
+      saved: 300
     `);
   });
 });

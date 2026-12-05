@@ -1,6 +1,7 @@
 /* fast-lint-disable no-reexport -- keeps async adapters tree-shakable from the local-sync adapter module */
 import {
   addManagedLocalStorageMutationListener,
+  applyManagedLocalStorageNamespaceChanges,
   clearManagedLocalStorageManifest,
   clearManagedLocalStorageSession,
   directManagedLocalStorageIo,
@@ -28,6 +29,7 @@ import {
   upsertManagedLocalStorageNamespaceEntry,
   upsertManagedLocalStorageSingleEntry,
   type ManagedLocalStorageIo,
+  type ManagedLocalStorageNamespaceUpsert,
   type ManagedLocalStorageNamespaceRemovalCandidate,
   type ManagedLocalStorageNamespaceRemovalResult,
 } from './localStorageMetadata';
@@ -424,6 +426,12 @@ type LocalPersistentStorage = {
     payloadKeys: readonly string[],
     namespacePrefix: string,
   ): string[];
+  applyNamespaceChanges(
+    namespacePrefix: string,
+    removes: readonly string[],
+    upserts: readonly ManagedLocalStorageNamespaceUpsert[],
+    touches: readonly string[],
+  ): string[];
   removeNamespaceEntriesIfUnchanged(
     storagePrefix: string,
     candidates: ManagedLocalStorageNamespaceRemovalCandidate[],
@@ -589,6 +597,20 @@ export const localPersistentStorage: LocalPersistentStorage = {
     return touchManagedLocalStorageNamespacePayloads(
       payloadKeys,
       namespacePrefix,
+      getManagedLocalStorageIoWithWarning(),
+    );
+  },
+  applyNamespaceChanges(
+    namespacePrefix: string,
+    removes: readonly string[],
+    upserts: readonly ManagedLocalStorageNamespaceUpsert[],
+    touches: readonly string[],
+  ): string[] {
+    return applyManagedLocalStorageNamespaceChanges(
+      namespacePrefix,
+      removes,
+      upserts,
+      touches,
       getManagedLocalStorageIoWithWarning(),
     );
   },
