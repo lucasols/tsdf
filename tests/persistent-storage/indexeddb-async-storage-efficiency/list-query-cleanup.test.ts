@@ -23,6 +23,7 @@ import {
   flushInvalidationPersistence,
   getAsyncListItemEntrySizeBytes,
   getAsyncListQueryEntrySizeBytes,
+  partialResourcesConfig,
   rawItemPayload,
   settleIndexedDbStorage,
   settleStartupBackgroundScan,
@@ -1277,5 +1278,59 @@ describe('indexeddb async storage efficiency: list-query', () => {
       1.04s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","lq-cold-delete-flow","listQuery.item"] put=[] delete=["\\"users||1"] touch=[] static-policy
       ""
     `);
+  });
+  test('restored items whose loaded fields are stored count with them toward the byte budget', async () => {
+    const storeName = 'lq-restored-loaded-fields-budget';
+    const sessionKey = 'sess1';
+    const usersQuery = { tableId: 'users' };
+    const mockAdapter = createIndexedDbPersistentStorageTestStore();
+    const listQueryScope = mockAdapter.scope(storeName, sessionKey);
+    const user1 = { id: 1, name: 'User 1' };
+    const user2 = { id: 2, name: 'User 2' };
+    const loadedFields = ['id', 'name'];
+
+    // A previous visit stored two partially loaded users and the list showing
+    // them
+    listQueryScope.listQuery.seedItem('users', 1, user1, { loadedFields });
+    listQueryScope.listQuery.seedItem('users', 2, user2, { loadedFields });
+    listQueryScope.listQuery.seedQuery(usersQuery, [
+      storeItemKey('users', 1),
+      storeItemKey('users', 2),
+    ]);
+
+    // The item budget is one byte short of both stored users, loaded fields
+    // included, so one of them has to go
+    const env = createListQueryEnv({
+      storeName,
+      sessionKey,
+      partialResources: partialResourcesConfig,
+      maxItemBytes:
+        sumPersistedEntryBytes(
+          getAsyncListItemEntrySizeBytes(rawItemPayload('users', 1), user1, {
+            loadedFields,
+          }),
+          getAsyncListItemEntrySizeBytes(rawItemPayload('users', 2), user2, {
+            loadedFields,
+          }),
+        ) - 1,
+    });
+    await settleStartupBackgroundScan(mockAdapter);
+
+    // Restoring the list and saving it evicts one of the users. Counting the
+    // restored users without their stored loaded fields would make both fit
+    // and keep the storage over its budget.
+    renderHook(() =>
+      env.apiStore.useListQuery(usersQuery, {
+        disableRefetchOnMount: true,
+        fields: loadedFields,
+      }),
+    );
+    await settleIndexedDbStorage();
+    await advanceTime(1100);
+    await settleIndexedDbStorage();
+
+    expect(
+      (await listQueryScope.listQuery.listStoredItemKeys()).sort(),
+    ).toMatchInlineSnapshot(`['"users||1']`);
   });
 });

@@ -618,6 +618,7 @@ export function setupListQueryPersistence<
       args.currentCustomMetadata,
       {
         ...(args.value.hasMore ? { h: true as const } : {}),
+        ...(args.value.missingItems ? { m: true as const } : {}),
         p: args.value.payload,
       },
       args.protectedKeysSnapshotSet,
@@ -1360,7 +1361,12 @@ export function setupListQueryPersistence<
         getLocalStorageItemEntrySizeBytes(persisted),
       );
     } else {
+      // The metadata a save stores for the item, so that its remembered size
+      // matches the size it is stored with
       const nextCustomMetadata: ItemEntryNamespaceMetadata = {
+        ...(persisted.loadedFields !== undefined
+          ? { f: persisted.loadedFields }
+          : {}),
         p: persisted.payload,
       };
       if (getItemDerivedGroup) {
@@ -3890,11 +3896,11 @@ export function setupListQueryPersistence<
       metadataEntries.map((entry) => [entry.key, entry] as const),
     );
     const protectedQueryKeys = getProtectedKeysFromMetadata(metadataEntries);
-    const protectedRefQueryKeys = getProtectedRefKeys(
-      protectedRefs,
-      sessionKey,
-      'listQuery.query',
-    );
+    // Protection only matters when entries can be evicted
+    const protectedRefQueryKeys =
+      querySizesWhenAllFit === null
+        ? getProtectedRefKeys(protectedRefs, sessionKey, 'listQuery.query')
+        : new Set<string>();
     const candidateEntries: Array<{
       lastAccessAt: number;
       offlineProtected: boolean;
@@ -4159,11 +4165,11 @@ export function setupListQueryPersistence<
       itemMetadataEntries.map((entry) => [entry.key, entry] as const),
     );
     const protectedItemKeys = getProtectedKeysFromMetadata(itemMetadataEntries);
-    const protectedRefItemKeys = getProtectedRefKeys(
-      protectedRefs,
-      sessionKey,
-      'listQuery.item',
-    );
+    // Protection only matters when entries can be evicted
+    const protectedRefItemKeys =
+      itemSizesWhenAllFit === null
+        ? getProtectedRefKeys(protectedRefs, sessionKey, 'listQuery.item')
+        : new Set<string>();
     const itemCandidateEntries: Array<{
       itemKey: string;
       lastAccessAt: number;
