@@ -20,6 +20,7 @@ import {
   flushInvalidationPersistence,
   getLocalListItemEntrySizeBytes,
   getLocalListQueryEntrySizeBytes,
+  listRowSchema,
   listStoredKeys,
   persistentStore,
   rawItemPayload,
@@ -30,6 +31,7 @@ import {
   storeItemKey,
   sumPersistedEntryBytes,
   waitForScheduledCleanup,
+  withValidationCounter,
 } from './shared';
 
 setupSyncStorageEfficiencyTestSuite();
@@ -39,6 +41,43 @@ afterEach(() => {
 });
 
 describe('sync storage efficiency: list-query', () => {
+  test('restoring a cached list validates each stored row once', () => {
+    const storeName = 'lq-validate-once';
+    const userIds = range(1, 3);
+
+    // A previous visit persisted a list of users
+    for (const id of userIds) {
+      setCachedItem(storeName, 'session1', 'users', id, {
+        id,
+        name: `User ${id}`,
+      });
+    }
+    setCachedQuery(
+      storeName,
+      'session1',
+      { tableId: 'users' },
+      userIds.map((id) => storeItemKey('users', id)),
+    );
+
+    const rowValidation = withValidationCounter(listRowSchema);
+    const env = createListQueryEnv({ storeName, schema: rowValidation.schema });
+
+    // The first render shows the persisted list, and the mount restores it
+    // into the store. Both use the rows read from storage: each row used to be
+    // validated seven times, when read from storage, again by the store, and
+    // again each time the restore parsed the copy it keeps
+    const { result } = renderHook(() =>
+      env.apiStore.useListQuery(
+        { tableId: 'users' },
+        { disableRefetchOnMount: true },
+      ),
+    );
+
+    expect(result.current.status).toBe('success');
+    expect(result.current.items.length).toBe(userIds.length);
+    expect(rowValidation.getValidations()).toBe(userIds.length);
+  });
+
   test('direct getQueryState reads the cached list query multiple times with short gaps and keeps it in memory', async () => {
     const storeName = 'lq-direct-get-query-state';
     const sessionKey = 'sess1';

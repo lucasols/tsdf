@@ -1,6 +1,12 @@
 import { __LEGIT_CAST__ } from '@ls-stack/utils/saferTyping';
 import { renderHook } from '@testing-library/react';
-import { rc_number, rc_object, rc_string } from 'runcheck';
+import {
+  rc_number,
+  rc_object,
+  rc_string,
+  rc_to_standard,
+  type RcType,
+} from 'runcheck';
 import { afterEach, beforeAll, beforeEach, vi } from 'vitest';
 import type { OffsetPaginationConfig } from '../../../src/listQueryStore/types';
 import { resetManagedLocalStorageState } from '../../../src/persistentStorage/localStorageMetadata';
@@ -72,17 +78,38 @@ export const wrappedDocumentSchema = rc_object({
   value: rc_object({ name: rc_string, value: rc_number }),
 });
 
-const wrappedCollectionItemSchema = rc_object({
+export const wrappedCollectionItemSchema = rc_object({
   value: rc_object({ id: rc_string, name: rc_string }),
 });
 
+/**
+ * The schema as a Standard Schema that counts how many values it validated,
+ * like an app persisting data with a Standard Schema library would pass it
+ */
+export function withValidationCounter<T>(schema: RcType<T>) {
+  const standardSchema = rc_to_standard(schema);
+  let validations = 0;
+  const countingSchema: PersistentStorageSchema<T> = {
+    '~standard': {
+      ...standardSchema['~standard'],
+      validate: (value) => {
+        validations++;
+        return standardSchema['~standard'].validate(value);
+      },
+    },
+  };
+  return { schema: countingSchema, getValidations: () => validations };
+}
+
+export const listRowSchema = rc_object({
+  id: rc_number,
+  name: rc_string,
+  age: rc_number.optional(),
+  email: rc_string.optional(),
+});
+
 const rowSchema = __LEGIT_CAST__<PersistentStorageSchema<Row>, unknown>(
-  rc_object({
-    id: rc_number,
-    name: rc_string,
-    age: rc_number.optional(),
-    email: rc_string.optional(),
-  }),
+  listRowSchema,
 );
 
 const listQueryParamsSchema = rc_object({ tableId: rc_string });
@@ -244,13 +271,14 @@ export function createCollectionEnv(options: {
   sessionKey?: string;
   maxBytes?: number;
   serverData?: Record<string, CollectionItemState>;
+  schema?: PersistentStorageSchema<PersistedCollectionItemState>;
 }) {
   return createCollectionStoreTestEnv(options.serverData ?? {}, {
     id: options.storeName,
     getSessionKey: () => options.sessionKey ?? 'session1',
     persistentStorage: {
       adapter: 'local-sync',
-      schema: wrappedCollectionItemSchema,
+      schema: options.schema ?? wrappedCollectionItemSchema,
       payloadSchema: rc_string,
       maxBytes: options.maxBytes,
     },
@@ -305,6 +333,7 @@ export function createListQueryEnv(options: {
   serverData?: Tables<Row>;
   offsetPagination?: OffsetPaginationConfig;
   defaultQuerySize?: number;
+  schema?: PersistentStorageSchema<Row>;
 }) {
   return createListQueryStoreTestEnv(options.serverData ?? {}, {
     id: options.storeName,
@@ -314,7 +343,7 @@ export function createListQueryEnv(options: {
     defaultQuerySize: options.defaultQuerySize,
     persistentStorage: {
       adapter: 'local-sync',
-      schema: rowSchema,
+      schema: options.schema ?? rowSchema,
       itemPayloadSchema: rc_string,
       queryPayloadSchema: listQueryParamsSchema,
       maxItemBytes: options.maxItemBytes,
