@@ -1229,8 +1229,8 @@ test('list-query temp-create conflicts promote dependent edits into blocked reso
     blockedResolutionCount: 0
     childResolutionCount: 1
     conflict: { reason: 'server-changed' }
-    createdAt: 1735689603010
-    enqueuedAt: 1735689603010
+    createdAt: 1735689601010
+    enqueuedAt: 1735689601010
     entityRefs:
       - entityKey: '"temp:Linus offline'
         entityKind: 'item'
@@ -1241,7 +1241,7 @@ test('list-query temp-create conflicts promote dependent edits into blocked reso
     storeName: 'offline-replay-temp-create-conflict-chain-store'
     storeType: 'listQuery'
     tempIds: ['temp:Linus offline']
-    updatedAt: 1735689603010
+    updatedAt: 1735689601010
   `);
 
   expect(childResolution.blockedByResolutionIds).toHaveLength(1);
@@ -1281,7 +1281,7 @@ test('list-query temp-create conflicts promote dependent edits into blocked reso
   ).toMatchInlineSnapshot(`
     blockedResolutionCount: 1
     childResolutionCount: 1
-    createdAt: 1735689603010
+    createdAt: 1735689601010
     entityKey: '"temp:Linus offline'
     entityKind: 'item'
     id: 'offline-replay-temp-create-conflict-chain-session:offline-replay-temp-create-conflict-chain-store:"temp:Linus offline'
@@ -1292,7 +1292,7 @@ test('list-query temp-create conflicts promote dependent edits into blocked reso
     storeType: 'listQuery'
     syncState: 'resolution-required'
     tempId: 'temp:Linus offline'
-    updatedAt: 1735689603010
+    updatedAt: 1735689601010
   `);
 
   await expect(
@@ -1307,7 +1307,7 @@ test('list-query temp-create conflicts promote dependent edits into blocked reso
     "
     time  | query-items                    | query-status |
     0     | Ada, Grace                     | success      | [query-items, query-status] ui-initialized
-    3.01s | Ada, Grace                     | success      | -- queue the temp create and a dependent edit while offline
+    1.01s | Ada, Grace                     | success      | -- queue the temp create and a dependent edit while offline
     .     | Ada, Grace, Linus offline      | success      | [query-items] ui-changed
     .     | Ada, Grace, Linus offline      | success      | offline:createUser queued
     .     | Ada, Grace, Linus blocked edit | success      | [query-items] ui-changed
@@ -1316,8 +1316,8 @@ test('list-query temp-create conflicts promote dependent edits into blocked reso
     .     | Ada, Grace, Linus blocked edit | success      | offline:createUser resolution-required
     .     | Ada, Grace, Linus blocked edit | success      | offline:patchUserName resolution-required
     .     | Ada, Grace                     | success      | [query-items] ui-changed
-    3.02s | Ada, Grace                     | success      | 🔴 >list-fetch-started
-    3.82s | Ada, Grace                     | success      | 🔴 <list-fetch-finished (value: {"count":2})
+    1.02s | Ada, Grace                     | success      | 🔴 >list-fetch-started
+    1.82s | Ada, Grace                     | success      | 🔴 <list-fetch-finished (value: {"count":2})
     "
   `);
 

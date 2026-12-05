@@ -392,33 +392,33 @@ describe('work of other stores declared cancelledWith a deleted entity', () => {
       "
       time   | notes                                             | tasks                                  |
       0      | tasks||1: Outline                                 | Write report, Review budget            | [tasks, notes] ui-initialized
-      3.01s  | tasks||1: Outline                                 | Write report, Review budget            | -- offline: create task 50 and write its notes
+      1.01s  | tasks||1: Outline                                 | Write report, Review budget            | -- offline: create task 50 and write its notes
       .      | tasks||1: Outline                                 | Write report, Review budget, Plan trip | [tasks] ui-changed
       .      | tasks||1: Outline                                 | Write report, Review budget, Plan trip | offline:createTaskWithId queued
-      4.01s  | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget, Plan trip | [notes] ui-changed
+      2.01s  | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget, Plan trip | [notes] ui-changed
       .      | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget, Plan trip | -- back online: the task creation keeps failing until it needs a decision
       .      | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget, Plan trip | offline:createTaskWithId replay-started
-      9.01s  | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget, Plan trip | offline:createTaskWithId replay-started
-      14.01s | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget, Plan trip | offline:createTaskWithId replay-started
+      7.01s  | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget, Plan trip | offline:createTaskWithId replay-started
+      12.01s | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget, Plan trip | offline:createTaskWithId replay-started
       .      | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget, Plan trip | offline:createTaskWithId resolution-required
       .      | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | [tasks] ui-changed
-      14.02s | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | 🔴 >list-fetch-started
-      14.82s | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | 🔴 <list-fetch-finished (value: {"count":2})
-      15.82s | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | -- the user deletes the task
+      12.02s | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | 🔴 >list-fetch-started
+      12.82s | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | 🔴 <list-fetch-finished (value: {"count":2})
+      13.82s | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | -- the user deletes the task
       .      | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | offline:deleteTask resolution-required
       .      | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | offline:deleteTask queued
       .      | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | -- the user asks to send the task creation again: the delete keeps failing
       .      | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | offline:createTaskWithId replay-started
-      17.02s | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | [tasks||50] server-data-changed (value: {"id":50,"name":"Plan trip"})
+      15.02s | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | [tasks||50] server-data-changed (value: {"id":50,"name":"Plan trip"})
       .      | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | offline:createTaskWithId replay-finished
       .      | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | offline:deleteTask replay-started
-      17.03s | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | 🟠 [tasks||50] >fetch-started
-      17.83s | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | 🟠 [tasks||50] <fetch-finished (value: {"id":50,"name":"Plan trip"})
-      22.02s | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | offline:deleteTask replay-started
-      27.02s | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | offline:deleteTask replay-started
+      15.03s | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | 🟠 [tasks||50] >fetch-started
+      15.83s | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | 🟠 [tasks||50] <fetch-finished (value: {"id":50,"name":"Plan trip"})
+      20.02s | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | offline:deleteTask replay-started
+      25.02s | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | offline:deleteTask replay-started
       .      | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | offline:deleteTask resolution-required
-      28.23s | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | 🟡 >list-fetch-started
-      29.03s | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | 🟡 <list-fetch-finished (value: {"count":3})
+      26.23s | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | 🟡 >list-fetch-started
+      27.03s | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | 🟡 <list-fetch-finished (value: {"count":3})
       .      | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget, Plan trip | [tasks] ui-changed
       "
     `);
@@ -475,32 +475,32 @@ describe('work of other stores declared cancelledWith a deleted entity', () => {
       "
       time   | notes                                             | tasks                                  |
       0      | tasks||1: Outline                                 | Write report, Review budget            | [tasks, notes] ui-initialized
-      3.01s  | tasks||1: Outline                                 | Write report, Review budget            | -- offline: create task 50 and write its notes
+      1.01s  | tasks||1: Outline                                 | Write report, Review budget            | -- offline: create task 50 and write its notes
       .      | tasks||1: Outline                                 | Write report, Review budget, Plan trip | [tasks] ui-changed
       .      | tasks||1: Outline                                 | Write report, Review budget, Plan trip | offline:createTaskWithId queued
-      4.01s  | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget, Plan trip | [notes] ui-changed
+      2.01s  | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget, Plan trip | [notes] ui-changed
       .      | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget, Plan trip | -- back online: the task creation keeps failing until it needs a decision
       .      | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget, Plan trip | offline:createTaskWithId replay-started
-      9.01s  | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget, Plan trip | offline:createTaskWithId replay-started
-      14.01s | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget, Plan trip | offline:createTaskWithId replay-started
+      7.01s  | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget, Plan trip | offline:createTaskWithId replay-started
+      12.01s | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget, Plan trip | offline:createTaskWithId replay-started
       .      | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget, Plan trip | offline:createTaskWithId resolution-required
       .      | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | [tasks] ui-changed
-      14.02s | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | 🔴 >list-fetch-started
-      14.82s | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | 🔴 <list-fetch-finished (value: {"count":2})
-      15.82s | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | -- the user deletes the task
+      12.02s | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | 🔴 >list-fetch-started
+      12.82s | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | 🔴 <list-fetch-finished (value: {"count":2})
+      13.82s | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | -- the user deletes the task
       .      | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | offline:deleteTask resolution-required
       .      | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | offline:deleteTask queued
       .      | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | -- the user asks to send the task creation again: the answer of the delete is lost
       .      | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | offline:createTaskWithId replay-started
-      17.02s | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | [tasks||50] server-data-changed (value: {"id":50,"name":"Plan trip"})
+      15.02s | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | [tasks||50] server-data-changed (value: {"id":50,"name":"Plan trip"})
       .      | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | offline:createTaskWithId replay-finished
       .      | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | offline:deleteTask replay-started
       .      | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | [tasks||50] >delete-item-started (value: {"id":50,"name":"Plan trip"})
-      17.03s | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | 🟠 [tasks||50] >fetch-started
-      17.83s | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | 🟠 [tasks||50] <fetch-finished (value: {"id":50,"name":"Plan trip"})
-      17.86s | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | [tasks||50] <delete-item-persisted (value: {"id":50,"name":"Plan trip"})
-      23.23s | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | 🟡 >list-fetch-started
-      24.03s | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | 🟡 <list-fetch-finished (value: {"count":2})
+      15.03s | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | 🟠 [tasks||50] >fetch-started
+      15.83s | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | 🟠 [tasks||50] <fetch-finished (value: {"id":50,"name":"Plan trip"})
+      15.86s | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | [tasks||50] <delete-item-persisted (value: {"id":50,"name":"Plan trip"})
+      21.23s | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | 🟡 >list-fetch-started
+      22.03s | tasks||1: Outline, tasks||50: Ask Ana about dates | Write report, Review budget            | 🟡 <list-fetch-finished (value: {"count":2})
       "
     `);
 
@@ -577,25 +577,25 @@ describe('work of other stores declared cancelledWith a deleted entity', () => {
       "
       time  | notes                        | tasks                       |
       0     | tasks||1: Outline            | Write report, Review budget | [tasks, notes] ui-initialized
-      3.01s | tasks||1: Outline            | Write report, Review budget | -- offline: delete task 1
+      1.01s | tasks||1: Outline            | Write report, Review budget | -- offline: delete task 1
       .     | tasks||1: Outline            | Review budget               | [tasks] ui-changed
       .     | tasks||1: Outline            | Review budget               | offline:deleteTask queued
-      4.01s | tasks||1: Outline            | Review budget               | -- the user undoes the delete: the task is created again with the same id
+      2.01s | tasks||1: Outline            | Review budget               | -- the user undoes the delete: the task is created again with the same id
       .     | tasks||1: Outline            | Review budget, Write report | [tasks] ui-changed
       .     | tasks||1: Outline            | Review budget, Write report | offline:createTaskWithId queued
-      5.01s | tasks||1: Outline            | Review budget, Write report | -- the user edits the notes of the task
+      3.01s | tasks||1: Outline            | Review budget, Write report | -- the user edits the notes of the task
       .     | tasks||1: Outline and budget | Review budget, Write report | [notes] ui-changed
       .     | tasks||1: Outline and budget | Review budget, Write report | -- back online
       .     | tasks||1: Outline and budget | Review budget, Write report | offline:deleteTask replay-started
       .     | tasks||1: Outline and budget | Review budget, Write report | [tasks||1] >delete-item-started (value: {"id":1,"name":"Write report"})
-      5.85s | tasks||1: Outline and budget | Review budget, Write report | [tasks||1] <delete-item-persisted (value: {"id":1,"name":"Write report"})
-      6.21s | tasks||1: Outline and budget | Review budget, Write report | offline:deleteTask replay-finished
+      3.85s | tasks||1: Outline and budget | Review budget, Write report | [tasks||1] <delete-item-persisted (value: {"id":1,"name":"Write report"})
+      4.21s | tasks||1: Outline and budget | Review budget, Write report | offline:deleteTask replay-finished
       .     | tasks||1: Outline and budget | Review budget, Write report | offline:createTaskWithId replay-started
-      7.41s | tasks||1: Outline and budget | Review budget, Write report | [tasks||1] server-data-changed (value: {"id":1,"name":"Write report"})
+      5.41s | tasks||1: Outline and budget | Review budget, Write report | [tasks||1] server-data-changed (value: {"id":1,"name":"Write report"})
       .     | tasks||1: Outline and budget | Review budget, Write report | offline:createTaskWithId replay-finished
       .     | tasks||1: Outline and budget | Review budget               | [tasks] ui-changed
-      8.62s | tasks||1: Outline and budget | Review budget               | 🔴 >list-fetch-started
-      9.42s | tasks||1: Outline and budget | Review budget               | 🔴 <list-fetch-finished (value: {"count":2})
+      6.62s | tasks||1: Outline and budget | Review budget               | 🔴 >list-fetch-started
+      7.42s | tasks||1: Outline and budget | Review budget               | 🔴 <list-fetch-finished (value: {"count":2})
       .     | tasks||1: Outline and budget | Review budget, Write report | [tasks] ui-changed
       "
     `);
@@ -671,15 +671,15 @@ describe('work of other stores declared cancelledWith a deleted entity', () => {
       "
       time  | notes                        | tasks                       |
       0     | tasks||1: Outline            | Write report, Review budget | [tasks, notes] ui-initialized
-      3.01s | tasks||1: Outline            | Write report, Review budget | -- offline: edit the notes of task 1
+      1.01s | tasks||1: Outline            | Write report, Review budget | -- offline: edit the notes of task 1
       .     | tasks||1: Outline and budget | Write report, Review budget | [notes] ui-changed
-      4.01s | tasks||1: Outline and budget | Write report, Review budget | -- back online: the notes save fails once and waits to be sent again
+      2.01s | tasks||1: Outline and budget | Write report, Review budget | -- back online: the notes save fails once and waits to be sent again
       .     | tasks||1: Outline and budget | Write report, Review budget | -- the user deletes task 1 online
       .     | tasks||1: Outline and budget | Review budget               | [tasks] ui-changed
       .     | tasks||1: Outline and budget | Review budget               | [tasks||1] >delete-item-started (value: {"id":1,"name":"Write report"})
-      4.85s | tasks||1: Outline and budget | Review budget               | [tasks||1] <delete-item-persisted (value: {"id":1,"name":"Write report"})
-      5.22s | tasks||1: Outline and budget | Review budget               | 🔴 >list-fetch-started
-      6.02s | tasks||1: Outline and budget | Review budget               | 🔴 <list-fetch-finished (value: {"count":1})
+      2.85s | tasks||1: Outline and budget | Review budget               | [tasks||1] <delete-item-persisted (value: {"id":1,"name":"Write report"})
+      3.22s | tasks||1: Outline and budget | Review budget               | 🔴 >list-fetch-started
+      4.02s | tasks||1: Outline and budget | Review budget               | 🔴 <list-fetch-finished (value: {"count":1})
       "
     `);
 
@@ -777,15 +777,15 @@ describe('work of other stores declared cancelledWith a deleted entity', () => {
       "
       time  | notes                        | tasks                       |
       0     | tasks||1: Outline            | Write report, Review budget | [tasks, notes] ui-initialized
-      3.01s | tasks||1: Outline            | Write report, Review budget | -- offline: edit the notes of task 1
+      1.01s | tasks||1: Outline            | Write report, Review budget | -- offline: edit the notes of task 1
       .     | tasks||1: Outline and budget | Write report, Review budget | [notes] ui-changed
-      4.01s | tasks||1: Outline and budget | Write report, Review budget | -- back online, but the server is down: the notes save stays queued
+      2.01s | tasks||1: Outline and budget | Write report, Review budget | -- back online, but the server is down: the notes save stays queued
       .     | tasks||1: Outline and budget | Write report, Review budget | -- the server is back: the user deletes task 1
       .     | tasks||1: Outline and budget | Review budget               | [tasks] ui-changed
       .     | tasks||1: Outline and budget | Review budget               | [tasks||1] >delete-item-started (value: {"id":1,"name":"Write report"})
-      4.85s | tasks||1: Outline and budget | Review budget               | [tasks||1] <delete-item-persisted (value: {"id":1,"name":"Write report"})
-      5.22s | tasks||1: Outline and budget | Review budget               | 🔴 >list-fetch-started
-      6.02s | tasks||1: Outline and budget | Review budget               | 🔴 <list-fetch-finished (value: {"count":1})
+      2.85s | tasks||1: Outline and budget | Review budget               | [tasks||1] <delete-item-persisted (value: {"id":1,"name":"Write report"})
+      3.22s | tasks||1: Outline and budget | Review budget               | 🔴 >list-fetch-started
+      4.02s | tasks||1: Outline and budget | Review budget               | 🔴 <list-fetch-finished (value: {"count":1})
       "
     `);
 

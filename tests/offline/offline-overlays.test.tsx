@@ -832,20 +832,20 @@ describe('list-query overlays', () => {
       "
       time  | pending | query-items  | query-status |
       0     | no      | Ada          | success      | [query-status, query-items, pending] ui-initialized
-      3.01s | no      | Ada          | success      | -- queue an optimistic row patch while offline
+      1.01s | no      | Ada          | success      | -- queue an optimistic row patch while offline
       .     | yes     | Ada pending  | success      | [query-items, pending] ui-changed
       .     | yes     | Ada pending  | success      | offline:patchUserName queued
       .     | yes     | Ada pending  | success      | -- reconnect — stale refetch must not revert the optimistic row
       .     | yes     | Ada pending  | success      | scheduled-fetch-triggered
       .     | yes     | Ada pending  | success      | offline:patchUserName replay-started
-      3.02s | yes     | Ada pending  | success      | 🔴 >list-fetch-started
-      3.82s | yes     | Ada pending  | success      | 🔴 <list-fetch-finished (value: {"count":1})
-      5.01s | yes     | Ada pending  | success      | -- replay settles — overlay disappears
+      1.02s | yes     | Ada pending  | success      | 🔴 >list-fetch-started
+      1.82s | yes     | Ada pending  | success      | 🔴 <list-fetch-finished (value: {"count":1})
+      3.01s | yes     | Ada pending  | success      | -- replay settles — overlay disappears
       .     | yes     | Ada pending  | success      | [users||1] server-data-changed (value: {"name":"Ada replayed"})
       .     | yes     | Ada pending  | success      | offline:patchUserName replay-finished
       .     | no      | Ada replayed | success      | [query-items, pending] ui-changed
-      5.02s | no      | Ada replayed | success      | 🟠 >list-fetch-started
-      5.82s | no      | Ada replayed | success      | 🟠 <list-fetch-finished (value: {"count":1})
+      3.02s | no      | Ada replayed | success      | 🟠 >list-fetch-started
+      3.82s | no      | Ada replayed | success      | 🟠 <list-fetch-finished (value: {"count":1})
       "
     `);
 
@@ -970,23 +970,23 @@ describe('list-query overlays', () => {
       0     | Ada          | no      | [item-name, pending] ui-initialized
       10ms  | Ada          | no      | 🔴 [users||1] >fetch-started
       810ms | Ada          | no      | 🔴 [users||1] <fetch-finished (value: {"id":1,"name":"Ada"})
-      3.81s | Ada          | no      | [users||1] scheduled-fetch-triggered
-      3.82s | Ada          | no      | 🟠 [users||1] >fetch-started
-      4.62s | Ada          | no      | 🟠 [users||1] <fetch-finished (value: {"id":1,"name":"Ada"})
-      5.62s | Ada          | no      | -- queue an optimistic item edit while offline
+      1.81s | Ada          | no      | [users||1] scheduled-fetch-triggered
+      1.82s | Ada          | no      | 🟠 [users||1] >fetch-started
+      2.62s | Ada          | no      | 🟠 [users||1] <fetch-finished (value: {"id":1,"name":"Ada"})
+      3.62s | Ada          | no      | -- queue an optimistic item edit while offline
       .     | Ada pending  | yes     | [item-name, pending] ui-changed
       .     | Ada pending  | yes     | offline:patchUserName queued
       .     | Ada pending  | yes     | -- reconnect — direct item refetch must not restore stale value
       .     | Ada pending  | yes     | [users||1] scheduled-fetch-triggered
       .     | Ada pending  | yes     | offline:patchUserName replay-started
-      5.63s | Ada pending  | yes     | 🟡 [users||1] >fetch-started
-      6.43s | Ada pending  | yes     | 🟡 [users||1] <fetch-finished (value: {"id":1,"name":"Ada"})
-      7.62s | Ada pending  | yes     | -- replay settles — item shows replayed value
+      3.63s | Ada pending  | yes     | 🟡 [users||1] >fetch-started
+      4.43s | Ada pending  | yes     | 🟡 [users||1] <fetch-finished (value: {"id":1,"name":"Ada"})
+      5.62s | Ada pending  | yes     | -- replay settles — item shows replayed value
       .     | Ada pending  | yes     | [users||1] server-data-changed (value: {"name":"Ada replayed"})
       .     | Ada pending  | yes     | offline:patchUserName replay-finished
       .     | Ada replayed | no      | [item-name, pending] ui-changed
-      7.63s | Ada replayed | no      | 🟢 [users||1] >fetch-started
-      8.43s | Ada replayed | no      | 🟢 [users||1] <fetch-finished (value: {"id":1,"name":"Ada replayed"})
+      5.63s | Ada replayed | no      | 🟢 [users||1] >fetch-started
+      6.43s | Ada replayed | no      | 🟢 [users||1] <fetch-finished (value: {"id":1,"name":"Ada replayed"})
       "
     `);
 
@@ -1110,20 +1110,20 @@ describe('list-query overlays', () => {
       "
       time  | pending | query-items               | query-status |
       0     | no      | Ada, Grace                | success      | [query-status, query-items, pending] ui-initialized
-      3.01s | no      | Ada, Grace                | success      | -- add a temp row optimistically to the end of the list
+      1.01s | no      | Ada, Grace                | success      | -- add a temp row optimistically to the end of the list
       .     | yes     | Ada, Grace, Linus offline | success      | [query-items, pending] ui-changed
       .     | yes     | Ada, Grace, Linus offline | success      | offline:createUser queued
       .     | yes     | Ada, Grace, Linus offline | success      | -- reconnect — stale refetch must keep the temp row in place
       .     | yes     | Ada, Grace, Linus offline | success      | scheduled-fetch-triggered
       .     | yes     | Ada, Grace, Linus offline | success      | offline:createUser replay-started
-      3.02s | yes     | Ada, Grace, Linus offline | success      | 🔴 >list-fetch-started
-      3.82s | yes     | Ada, Grace, Linus offline | success      | 🔴 <list-fetch-finished (value: {"count":2})
-      5.01s | yes     | Ada, Grace, Linus offline | success      | -- replay settles — temp overlay removed, list falls back to server membership
+      1.02s | yes     | Ada, Grace, Linus offline | success      | 🔴 >list-fetch-started
+      1.82s | yes     | Ada, Grace, Linus offline | success      | 🔴 <list-fetch-finished (value: {"count":2})
+      3.01s | yes     | Ada, Grace, Linus offline | success      | -- replay settles — temp overlay removed, list falls back to server membership
       .     | yes     | Ada, Grace, Linus offline | success      | [users||3] server-data-changed (value: {"id":3,"name":"Linus offline"})
       .     | yes     | Ada, Grace, Linus offline | success      | offline:createUser replay-finished
       .     | no      | Ada, Grace                | success      | [query-items, pending] ui-changed
-      5.02s | no      | Ada, Grace                | success      | 🟠 >list-fetch-started
-      5.82s | no      | Ada, Grace                | success      | 🟠 <list-fetch-finished (value: {"count":3})
+      3.02s | no      | Ada, Grace                | success      | 🟠 >list-fetch-started
+      3.82s | no      | Ada, Grace                | success      | 🟠 <list-fetch-finished (value: {"count":3})
       .     | no      | Ada, Grace, Linus offline | success      | [query-items] ui-changed
       "
     `);
@@ -1245,7 +1245,7 @@ describe('list-query overlays', () => {
       "
       time  | pending | query-items               | query-status |
       0     | no      | Ada, Grace                | success      | [query-status, query-items, pending] ui-initialized
-      3.01s | no      | Ada, Grace                | success      | -- add a temp row that will fail during replay
+      1.01s | no      | Ada, Grace                | success      | -- add a temp row that will fail during replay
       .     | yes     | Ada, Grace, Linus blocked | success      | [query-items, pending] ui-changed
       .     | yes     | Ada, Grace, Linus blocked | success      | offline:createUser queued
       .     | yes     | Ada, Grace, Linus blocked | success      | -- reconnect — replay fails, the temp row is removed
@@ -1253,8 +1253,8 @@ describe('list-query overlays', () => {
       .     | yes     | Ada, Grace, Linus blocked | success      | offline:createUser replay-started
       .     | yes     | Ada, Grace, Linus blocked | success      | offline:createUser resolution-required
       .     | no      | Ada, Grace                | success      | [query-items, pending] ui-changed
-      3.02s | no      | Ada, Grace                | success      | 🔴 >list-fetch-started
-      3.82s | no      | Ada, Grace                | success      | 🔴 <list-fetch-finished (value: {"count":2})
+      1.02s | no      | Ada, Grace                | success      | 🔴 >list-fetch-started
+      1.82s | no      | Ada, Grace                | success      | 🔴 <list-fetch-finished (value: {"count":2})
       "
     `);
 
@@ -1386,19 +1386,19 @@ describe('list-query overlays', () => {
       "
       time  | query-items | query-status |
       0     | Ada         | success      | [query-status, query-items] ui-initialized
-      3.01s | Ada         | success      | -- queue a delete — row disappears immediately from the list
+      1.01s | Ada         | success      | -- queue a delete — row disappears immediately from the list
       .     |             | success      | [query-items] ui-changed
       .     |             | success      | offline:deleteUser queued
       .     |             | success      | -- reconnect — stale refetch must not bring the deleted row back
       .     |             | success      | scheduled-fetch-triggered
       .     |             | success      | offline:deleteUser replay-started
-      3.02s |             | success      | 🔴 >list-fetch-started
-      3.82s |             | success      | 🔴 <list-fetch-finished (value: {"count":1})
-      5.01s |             | success      | -- replay settles — delete metadata clears, list stays empty
+      1.02s |             | success      | 🔴 >list-fetch-started
+      1.82s |             | success      | 🔴 <list-fetch-finished (value: {"count":1})
+      3.01s |             | success      | -- replay settles — delete metadata clears, list stays empty
       .     |             | success      | [users||1] server-item-removed
       .     |             | success      | offline:deleteUser replay-finished
-      5.02s |             | success      | 🟠 >list-fetch-started
-      5.82s |             | success      | 🟠 <list-fetch-finished (value: {"count":0})
+      3.02s |             | success      | 🟠 >list-fetch-started
+      3.82s |             | success      | 🟠 <list-fetch-finished (value: {"count":0})
       "
     `);
 

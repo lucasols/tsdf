@@ -624,13 +624,13 @@ describe('sync storage efficiency: list-query', () => {
             |    └ (query data, <{tableId:"third"}>)
       .     | ✍️ #1 ❌->✅ tsdf.sess1.lq-query-metadata.lq.{tableId:"third"}
             |    └ (query data, <{tableId:"third"}>) | ❌ -> 0.12 kb
-      .     | 📖 #2 ❌ tsdf._m.r.n:sess1.lq-query-metadata.li.m (items index)
-      .     | ✍️ #3 ❌->✅ tsdf.sess1.lq-query-metadata.li."third||1
+      .     | ✍️ #2 ❌->✅ tsdf.sess1.lq-query-metadata.li."third||1
             |    └ (item data, <"third||1>) | ❌ -> 0.09 kb
-      .     | ✍️ #2 ❌->✅ tsdf._m.r.n:sess1.lq-query-metadata.li.m
+      .     | 📖 #3 ❌ tsdf._m.r.n:sess1.lq-query-metadata.li.m (items index)
+      .     | ✍️ #3 ❌->✅ tsdf._m.r.n:sess1.lq-query-metadata.li.m
             |    └ (items index) | ❌ -> 0.12 kb
             ·
-      3.81s | 📖 #2 ✅ tsdf._m.r.n:sess1.lq-query-metadata.li.m
+      3.81s | 📖 #3 ✅ tsdf._m.r.n:sess1.lq-query-metadata.li.m
             |    └ (items index) | 0.12 kb
       .     | 🔑[0] #4 ✅ tsdf.sess1.lq-query-metadata.lq.{tableId:"first"}
             |    └ (query data, <{tableId:"first"}>)
@@ -639,9 +639,9 @@ describe('sync storage efficiency: list-query', () => {
       .     | 🔑[2] #6 ✅ tsdf._m.g (global maintenance)
       .     | 🔑[3] #1 ✅ tsdf.sess1.lq-query-metadata.lq.{tableId:"third"}
             |    └ (query data, <{tableId:"third"}>)
-      .     | 🔑[4] #3 ✅ tsdf.sess1.lq-query-metadata.li."third||1
+      .     | 🔑[4] #2 ✅ tsdf.sess1.lq-query-metadata.li."third||1
             |    └ (item data, <"third||1>)
-      .     | 🔑[5] #2 ✅ tsdf._m.r.n:sess1.lq-query-metadata.li.m (items index)
+      .     | 🔑[5] #3 ✅ tsdf._m.r.n:sess1.lq-query-metadata.li.m (items index)
       .     | 📖 #4 ✅ tsdf.sess1.lq-query-metadata.lq.{tableId:"first"}
             |    └ (query data, <{tableId:"first"}>) | 0.10 kb
       .     | 📖 #5 ✅ tsdf.sess1.lq-query-metadata.lq.{tableId:"second"}
@@ -741,25 +741,25 @@ describe('sync storage efficiency: list-query', () => {
             |    └ (query data, <{tableId:"third"}>)
       .     | ✍️ #1 ❌->✅ tsdf.sess1.lq-coalesced-query-maintenance.lq.{tableId:"third"}
             |    └ (query data, <{tableId:"third"}>) | ❌ -> 0.12 kb
-      .     | 📖 #2 ❌ tsdf._m.r.n:sess1.lq-coalesced-query-maintenance.li.m
-            |    └ (items index)
-      .     | ✍️ #3 ❌->✅ tsdf.sess1.lq-coalesced-query-maintenance.li."third||1
+      .     | ✍️ #2 ❌->✅ tsdf.sess1.lq-coalesced-query-maintenance.li."third||1
             |    └ (item data, <"third||1>) | ❌ -> 0.09 kb
-      .     | ✍️ #2 ❌->✅ tsdf._m.r.n:sess1.lq-coalesced-query-maintenance.li.m
+      .     | 📖 #3 ❌ tsdf._m.r.n:sess1.lq-coalesced-query-maintenance.li.m
+            |    └ (items index)
+      .     | ✍️ #3 ❌->✅ tsdf._m.r.n:sess1.lq-coalesced-query-maintenance.li.m
             |    └ (items index) | ❌ -> 0.12 kb
             ·
       3.62s | 📖 #4 ❌ tsdf.sess1.lq-coalesced-query-maintenance.lq.{tableId:"fourth"}
             |    └ (query data, <{tableId:"fourth"}>)
       .     | ✍️ #4 ❌->✅ tsdf.sess1.lq-coalesced-query-maintenance.lq.{tableId:"fourth"}
             |    └ (query data, <{tableId:"fourth"}>) | ❌ -> 0.13 kb
-      .     | 📖 #2 ✅ tsdf._m.r.n:sess1.lq-coalesced-query-maintenance.li.m
-            |    └ (items index) | 0.12 kb
       .     | ✍️ #5 ❌->✅ tsdf.sess1.lq-coalesced-query-maintenance.li."fourth||2
             |    └ (item data, <"fourth||2>) | ❌ -> 0.09 kb
-      .     | ✍️ #2 ✅->✅ tsdf._m.r.n:sess1.lq-coalesced-query-maintenance.li.m
+      .     | 📖 #3 ✅ tsdf._m.r.n:sess1.lq-coalesced-query-maintenance.li.m
+            |    └ (items index) | 0.12 kb
+      .     | ✍️ #3 ✅->✅ tsdf._m.r.n:sess1.lq-coalesced-query-maintenance.li.m
             |    └ (items index) | 0.12 kb -> 0.23 kb
             ·
-      3.81s | 📖 #2 ✅ tsdf._m.r.n:sess1.lq-coalesced-query-maintenance.li.m
+      3.81s | 📖 #3 ✅ tsdf._m.r.n:sess1.lq-coalesced-query-maintenance.li.m
             |    └ (items index) | 0.23 kb
       .     | 🔑[0] #6 ✅ tsdf.sess1.lq-coalesced-query-maintenance.lq.{tableId:"first"}
             |    └ (query data, <{tableId:"first"}>)
@@ -768,9 +768,9 @@ describe('sync storage efficiency: list-query', () => {
       .     | 🔑[2] #8 ✅ tsdf._m.g (global maintenance)
       .     | 🔑[3] #1 ✅ tsdf.sess1.lq-coalesced-query-maintenance.lq.{tableId:"third"}
             |    └ (query data, <{tableId:"third"}>)
-      .     | 🔑[4] #3 ✅ tsdf.sess1.lq-coalesced-query-maintenance.li."third||1
+      .     | 🔑[4] #2 ✅ tsdf.sess1.lq-coalesced-query-maintenance.li."third||1
             |    └ (item data, <"third||1>)
-      .     | 🔑[5] #2 ✅ tsdf._m.r.n:sess1.lq-coalesced-query-maintenance.li.m
+      .     | 🔑[5] #3 ✅ tsdf._m.r.n:sess1.lq-coalesced-query-maintenance.li.m
             |    └ (items index)
       .     | 🔑[6] #4 ✅ tsdf.sess1.lq-coalesced-query-maintenance.lq.{tableId:"fourth"}
             |    └ (query data, <{tableId:"fourth"}>)
@@ -1011,30 +1011,30 @@ describe('sync storage efficiency: list-query', () => {
     expect(operationsBreakdown).toMatchInlineSnapshot(`
       "
       time |
-      1s   | 📖 #1 ✅ tsdf._m.r.n:sess1.lq-item-metadata.li.m
-           |    └ (items index) | 0.23 kb
-      .    | ✍️ #2 ❌->✅ tsdf.sess1.lq-item-metadata.li."users||3
+      1s   | ✍️ #1 ❌->✅ tsdf.sess1.lq-item-metadata.li."users||3
            |    └ (item data, <"users||3>) | ❌ -> 0.09 kb
-      .    | ✍️ #1 ✅->✅ tsdf._m.r.n:sess1.lq-item-metadata.li.m
+      .    | 📖 #2 ✅ tsdf._m.r.n:sess1.lq-item-metadata.li.m
+           |    └ (items index) | 0.23 kb
+      .    | ✍️ #2 ✅->✅ tsdf._m.r.n:sess1.lq-item-metadata.li.m
            |    └ (items index) | 0.23 kb -> 0.34 kb
            ·
-      3s   | 📖 #1 ✅ tsdf._m.r.n:sess1.lq-item-metadata.li.m
+      3s   | 📖 #2 ✅ tsdf._m.r.n:sess1.lq-item-metadata.li.m
            |    └ (items index) | 0.34 kb
       .    | 🔑[0] #3 ✅ tsdf.sess1.lq-item-metadata.li."users||1
            |    └ (item data, <"users||1>)
-      .    | 🔑[1] #1 ✅ tsdf._m.r.n:sess1.lq-item-metadata.li.m (items index)
+      .    | 🔑[1] #2 ✅ tsdf._m.r.n:sess1.lq-item-metadata.li.m (items index)
       .    | 🔑[2] #4 ✅ tsdf.sess1.lq-item-metadata.li."users||2
            |    └ (item data, <"users||2>)
       .    | 🔑[3] #5 ✅ tsdf.sess1.lq-item-metadata.lq.{tableId:"users"}
            |    └ (query data, <{tableId:"users"}>)
       .    | 🔑[4] #6 ✅ tsdf._m.g (global maintenance)
-      .    | 🔑[5] #2 ✅ tsdf.sess1.lq-item-metadata.li."users||3
+      .    | 🔑[5] #1 ✅ tsdf.sess1.lq-item-metadata.li."users||3
            |    └ (item data, <"users||3>)
       .    | 📖 #5 ✅ tsdf.sess1.lq-item-metadata.lq.{tableId:"users"}
            |    └ (query data, <{tableId:"users"}>) | 0.15 kb
       .    | 🗑️ #3 ✅->❌ tsdf.sess1.lq-item-metadata.li."users||1
            |    └ (item data, <"users||1>)
-      .    | ✍️ #1 ✅->✅ tsdf._m.r.n:sess1.lq-item-metadata.li.m
+      .    | ✍️ #2 ✅->✅ tsdf._m.r.n:sess1.lq-item-metadata.li.m
            |    └ (items index) | 0.34 kb -> 0.23 kb
       .    | ✍️ #5 ✅->✅ tsdf.sess1.lq-item-metadata.lq.{tableId:"users"}
            |    └ (query data, <{tableId:"users"}>) | 0.15 kb -> 0.14 kb

@@ -23,7 +23,6 @@ import {
   readAsyncStorageNamespaceIndexStateUsingDriver,
   registerAsyncStartupStoreCleanup,
   removeAsyncStorageNamespaceEntriesIfUnchanged,
-  serializeProtectedRef,
   unregisterAsyncStartupStoreCleanup,
   type AsyncStartupCleanupScopePlan,
   type AsyncStartupCleanupStoreDeletePlan,
@@ -31,6 +30,7 @@ import {
 import {
   ASYNC_NAMESPACE_INDEX_RECORD_KEY,
   getPayloadRecordKey,
+  parseProtectedRef,
 } from './asyncStorageShared';
 import {
   createCompactListQueryLocalStorageEntry,
@@ -1344,6 +1344,11 @@ export function setupListQueryPersistence<
   function rememberHydratedItem(
     itemKey: string,
     persisted: PersistedListQueryItemData<unknown>,
+    // The item state already parsed from `persisted`, if any
+    parsedItemState?: {
+      item: ItemState;
+      itemQuery: TSDFItemQuery<ItemPayload>;
+    },
   ): void {
     hydratedPersistedItemKeys.add(itemKey);
     syncHydrationItemMissCache.clear(itemKey);
@@ -1359,15 +1364,19 @@ export function setupListQueryPersistence<
         p: persisted.payload,
       };
       if (getItemDerivedGroup) {
-        const parsedPersisted = parsePersistedListQueryItemData(
-          persisted,
-          config.itemPayloadSchema,
-          dataSchema,
-        );
+        const parsedPersisted =
+          parsedItemState === undefined
+            ? parsePersistedListQueryItemData(
+                persisted,
+                config.itemPayloadSchema,
+                dataSchema,
+              )
+            : null;
         const itemState =
-          parsedPersisted === null
+          parsedItemState ??
+          (parsedPersisted === null
             ? null
-            : toItemState(parsedPersisted, dataSchema, shouldIgnoreItem);
+            : toItemState(parsedPersisted, dataSchema, shouldIgnoreItem));
         if (itemState !== null) {
           nextCustomMetadata.g = getItemDerivedGroup(
             itemState.item,
@@ -1441,16 +1450,62 @@ export function setupListQueryPersistence<
   function getBudgetEvictedLastAccessAt(
     memory: Map<string, { lastAccessAt: number; snapshot: string }>,
     key: string,
-    value: unknown,
+    snapshot: string,
     fallback: number,
   ): number {
     const remembered = memory.get(key);
     if (remembered === undefined) return fallback;
-    if (remembered.snapshot !== JSON.stringify(value)) {
+    if (remembered.snapshot !== snapshot) {
       memory.delete(key);
       return fallback;
     }
     return remembered.lastAccessAt;
+  }
+
+  /**
+   * Sizes of the entries a flush keeps when all of them are known and fit the
+   * byte budget, so the budget keeps every entry. The flush then doesn't list
+   * the stored metadata to choose what to evict, which reads every stored
+   * entry.
+   */
+  function getSizesWhenAllFitByteBudget(
+    keys: ReadonlySet<string>,
+    getSizeBytes: (key: string) => number | undefined,
+    maxBytes: number,
+  ): Map<string, number> | null {
+    const sizes = new Map<string, number>();
+    let totalBytes = 0;
+    for (const key of keys) {
+      const sizeBytes = getSizeBytes(key);
+      if (sizeBytes === undefined) return null;
+      totalBytes += sizeBytes;
+      if (totalBytes > maxBytes) return null;
+      sizes.set(key, sizeBytes);
+    }
+    return sizes;
+  }
+
+  /** The keys of this store's entries of `kind` that hold offline work */
+  function getProtectedRefKeys(
+    protectedRefs: ReadonlySet<string> | null,
+    sessionKey: string,
+    kind: 'listQuery.item' | 'listQuery.query',
+  ): Set<string> {
+    const keys = new Set<string>();
+    if (protectedRefs === null) return keys;
+
+    for (const ref of protectedRefs) {
+      const parsedRef = parseProtectedRef(ref);
+      if (
+        parsedRef !== null &&
+        parsedRef.sessionKey === sessionKey &&
+        parsedRef.storeName === config.storeName &&
+        parsedRef.kind === kind
+      ) {
+        keys.add(parsedRef.key);
+      }
+    }
+    return keys;
   }
 
   /**
@@ -2022,7 +2077,7 @@ export function setupListQueryPersistence<
       return false;
     }
 
-    rememberHydratedItem(itemKey, cached);
+    rememberHydratedItem(itemKey, cached, itemState);
 
     if (storeRef.state.itemQueries[itemKey] !== undefined) {
       return (
@@ -3242,6 +3297,28 @@ export function setupListQueryPersistence<
 
     const state = storeRef.state;
     syncMaintenanceRegistration();
+    // Several steps below read the hydrated items missing from the state:
+    // parse each stored snapshot once per flush
+    const hydratedItemReads = new Map<
+      string,
+      { result: ReturnType<typeof readHydratedItem>; snapshot?: string }
+    >();
+    function readHydratedItemOnce(itemKey: string) {
+      const previousRead = hydratedItemReads.get(itemKey);
+      if (
+        previousRead !== undefined &&
+        previousRead.snapshot === itemSnapshotByKey.get(itemKey)
+      ) {
+        return previousRead.result;
+      }
+
+      const result = readHydratedItem(itemKey);
+      hydratedItemReads.set(itemKey, {
+        result,
+        snapshot: itemSnapshotByKey.get(itemKey),
+      });
+      return result;
+    }
     const queryEntries = Object.entries(state.queries);
     const knownQueryKeys = new Set(queryEntries.map(([queryKey]) => queryKey));
     for (const queryKey of hydratedPersistedQueryKeys) {
@@ -3260,7 +3337,7 @@ export function setupListQueryPersistence<
     const knownItemKeys = new Set(itemEntries.map(([itemKey]) => itemKey));
     for (const itemKey of hydratedPersistedItemKeys) {
       if (knownItemKeys.has(itemKey)) continue;
-      const hydratedItem = readHydratedItem(itemKey);
+      const hydratedItem = readHydratedItemOnce(itemKey);
       if (hydratedItem === undefined) continue;
       itemEntries.push([itemKey, hydratedItem.item]);
     }
@@ -3358,7 +3435,7 @@ export function setupListQueryPersistence<
           const hydratedItem =
             hasItemInState && hasItemQueryInState
               ? undefined
-              : readHydratedItem(itemKey);
+              : readHydratedItemOnce(itemKey);
           const item = hasItemInState
             ? state.items[itemKey]
             : hydratedItem?.item;
@@ -3469,10 +3546,11 @@ export function setupListQueryPersistence<
           state.itemLoadedFields,
           itemKey,
         );
+        // loadedFields of an item in the state never come from storage
         const hydratedItem =
-          hasItemQueryInState && hasLoadedFieldsInState
+          hasItemQueryInState && (hasItemInState || hasLoadedFieldsInState)
             ? undefined
-            : readHydratedItem(itemKey);
+            : readHydratedItemOnce(itemKey);
         const itemQuery = hasItemQueryInState
           ? state.itemQueries[itemKey]
           : hydratedItem?.itemQuery;
@@ -3707,7 +3785,7 @@ export function setupListQueryPersistence<
         const hydratedItem =
           hasItemInState && hasItemQueryInState
             ? undefined
-            : readHydratedItem(itemKey);
+            : readHydratedItemOnce(itemKey);
         const item = hasItemInState ? state.items[itemKey] : hydratedItem?.item;
         const itemQuery = hasItemQueryInState
           ? state.itemQueries[itemKey]
@@ -3769,21 +3847,73 @@ export function setupListQueryPersistence<
     }
 
     const commitTimestamp = Date.now();
+    const querySnapshots = new Map<string, string>();
+    for (const [queryKey, queryData] of finalQueryDataByKey) {
+      querySnapshots.set(queryKey, JSON.stringify(queryData));
+    }
+    // An unchanged query keeps the size it was stored with
+    const getUnchangedQuerySizeBytes = (queryKey: string) =>
+      querySnapshotByKey.get(queryKey) === querySnapshots.get(queryKey) &&
+      previousKnownLocalQueryKeys.has(queryKey)
+        ? querySizeBytesByKey.get(queryKey)
+        : undefined;
+    const querySizesWhenAllFit =
+      previousQueryOverflowMetadataEntries === null
+        ? getSizesWhenAllFitByteBudget(
+            finalPersistedQueryKeys,
+            (queryKey) => {
+              const queryData = finalQueryDataByKey.get(queryKey);
+              if (queryData === undefined) {
+                return querySizeBytesByKey.get(queryKey);
+              }
+              return (
+                getUnchangedQuerySizeBytes(queryKey) ??
+                estimateAsyncQueryEntrySizeBytes({
+                  lastAccessAt: commitTimestamp,
+                  protectedKeysSnapshotSet: protectedRefs,
+                  queryKey,
+                  value: queryData,
+                })
+              );
+            },
+            maxQueryBytes,
+          )
+        : null;
     const metadataEntries =
-      previousQueryOverflowMetadataEntries ??
-      (await listAllPersistentStorageNamespaceMetadata(queryNamespace, {
-        order: 'lru-desc',
-      }));
+      querySizesWhenAllFit !== null
+        ? []
+        : (previousQueryOverflowMetadataEntries ??
+          (await listAllPersistentStorageNamespaceMetadata(queryNamespace, {
+            order: 'lru-desc',
+          })));
     const metadataByKey = new Map(
       metadataEntries.map((entry) => [entry.key, entry] as const),
     );
     const protectedQueryKeys = getProtectedKeysFromMetadata(metadataEntries);
+    const protectedRefQueryKeys = getProtectedRefKeys(
+      protectedRefs,
+      sessionKey,
+      'listQuery.query',
+    );
     const candidateEntries: Array<{
       lastAccessAt: number;
       offlineProtected: boolean;
       queryKey: string;
       sizeBytes: number;
     }> = [];
+
+    if (querySizesWhenAllFit !== null) {
+      // Every entry is kept, so recency and protection don't matter
+      for (const [queryKey, sizeBytes] of querySizesWhenAllFit) {
+        if (finalQueryDataByKey.has(queryKey)) continue;
+        candidateEntries.push({
+          lastAccessAt: 0,
+          offlineProtected: false,
+          queryKey,
+          sizeBytes,
+        });
+      }
+    }
 
     for (const entry of metadataEntries) {
       if (!finalPersistedQueryKeys.has(entry.key)) continue;
@@ -3815,35 +3945,33 @@ export function setupListQueryPersistence<
       // freshly fetched query could lose its slot to stale ones. Previously
       // budget-evicted queries keep their remembered recency so they don't
       // churn back in as if they were fresh.
+      const querySnapshot =
+        querySnapshots.get(queryKey) ?? JSON.stringify(queryData);
       const lastAccessAt =
         existingMetadata?.lastAccessAt ??
         getBudgetEvictedLastAccessAt(
           budgetEvictedQueryRecency,
           queryKey,
-          queryData,
+          querySnapshot,
           commitTimestamp,
         );
       inStateQueryLastAccessAt.set(queryKey, lastAccessAt);
-      const sizeBytes = estimateAsyncQueryEntrySizeBytes({
-        currentCustomMetadata: existingMetadata?.customMetadata,
-        lastAccessAt,
-        protectedKeysSnapshotSet: protectedRefs,
-        queryKey,
-        value: queryData,
-      });
+      const sizeBytes =
+        querySizesWhenAllFit?.get(queryKey) ??
+        getUnchangedQuerySizeBytes(queryKey) ??
+        estimateAsyncQueryEntrySizeBytes({
+          currentCustomMetadata: existingMetadata?.customMetadata,
+          lastAccessAt,
+          protectedKeysSnapshotSet: protectedRefs,
+          queryKey,
+          value: queryData,
+        });
       finalQuerySizeBytesByKey.set(queryKey, sizeBytes);
       candidateEntries.push({
         lastAccessAt,
         offlineProtected:
           protectedQueryKeys.has(queryKey) ||
-          protectedRefs?.has(
-            serializeProtectedRef({
-              key: queryKey,
-              kind: 'listQuery.query',
-              sessionKey,
-              storeName: config.storeName,
-            }),
-          ) === true,
+          protectedRefQueryKeys.has(queryKey),
         queryKey,
         sizeBytes,
       });
@@ -3895,7 +4023,7 @@ export function setupListQueryPersistence<
         budgetEvictedQueryRecency.set(queryKey, {
           lastAccessAt:
             inStateQueryLastAccessAt.get(queryKey) ?? commitTimestamp,
-          snapshot: JSON.stringify(queryData),
+          snapshot: querySnapshots.get(queryKey) ?? JSON.stringify(queryData),
         });
       }
       finalQueryDataByKey.delete(queryKey);
@@ -3912,6 +4040,7 @@ export function setupListQueryPersistence<
       string,
       {
         metadata: ItemEntryNamespaceMetadata;
+        snapshot: string;
         value: PersistedListQueryItemData<ItemState | StorageState>;
       }
     >();
@@ -3924,10 +4053,11 @@ export function setupListQueryPersistence<
         state.itemLoadedFields,
         itemKey,
       );
+      // loadedFields of an item in the state never come from storage
       const hydratedItem =
-        hasItemQueryInState && hasLoadedFieldsInState
+        hasItemQueryInState && (hasItemInState || hasLoadedFieldsInState)
           ? undefined
-          : readHydratedItem(itemKey);
+          : readHydratedItemOnce(itemKey);
       const itemQuery = hasItemQueryInState
         ? state.itemQueries[itemKey]
         : hydratedItem?.itemQuery;
@@ -3977,6 +4107,7 @@ export function setupListQueryPersistence<
             ? { g: getItemDerivedGroup(item, itemQuery.payload) }
             : {}),
         },
+        snapshot: JSON.stringify(nextValue),
         value: nextValue,
       });
       finalPersistedItemKeys.add(itemKey);
@@ -3989,22 +4120,69 @@ export function setupListQueryPersistence<
       finalPersistedItemKeys.delete(itemKey);
     }
 
-    const itemMetadataEntries =
-      previousItemOverflowMetadataEntries ??
-      (await listAllPersistentStorageNamespaceMetadata(itemNamespace, {
-        order: 'lru-desc',
-      }));
     const itemCommitTimestamp = Date.now();
+    // An unchanged item keeps the size it was stored with
+    const getUnchangedItemSizeBytes = (itemKey: string, snapshot: string) =>
+      itemSnapshotByKey.get(itemKey) === snapshot &&
+      previousKnownLocalItemKeys.has(itemKey)
+        ? itemSizeBytesByKey.get(itemKey)
+        : undefined;
+    const itemSizesWhenAllFit =
+      previousItemOverflowMetadataEntries === null
+        ? getSizesWhenAllFitByteBudget(
+            finalPersistedItemKeys,
+            (itemKey) => {
+              const entry = finalItemDataByKey.get(itemKey);
+              if (entry === undefined) return itemSizeBytesByKey.get(itemKey);
+              return (
+                getUnchangedItemSizeBytes(itemKey, entry.snapshot) ??
+                estimateAsyncItemEntrySizeBytes({
+                  itemKey,
+                  lastAccessAt: itemCommitTimestamp,
+                  nextCustomMetadata: entry.metadata,
+                  protectedKeysSnapshotSet: protectedRefs,
+                  value: entry.value,
+                })
+              );
+            },
+            maxItemBytes,
+          )
+        : null;
+    const itemMetadataEntries =
+      itemSizesWhenAllFit !== null
+        ? []
+        : (previousItemOverflowMetadataEntries ??
+          (await listAllPersistentStorageNamespaceMetadata(itemNamespace, {
+            order: 'lru-desc',
+          })));
     const itemMetadataByKey = new Map(
       itemMetadataEntries.map((entry) => [entry.key, entry] as const),
     );
     const protectedItemKeys = getProtectedKeysFromMetadata(itemMetadataEntries);
+    const protectedRefItemKeys = getProtectedRefKeys(
+      protectedRefs,
+      sessionKey,
+      'listQuery.item',
+    );
     const itemCandidateEntries: Array<{
       itemKey: string;
       lastAccessAt: number;
       offlineProtected: boolean;
       sizeBytes: number;
     }> = [];
+
+    if (itemSizesWhenAllFit !== null) {
+      // Every entry is kept, so recency and protection don't matter
+      for (const [itemKey, sizeBytes] of itemSizesWhenAllFit) {
+        if (finalItemDataByKey.has(itemKey)) continue;
+        itemCandidateEntries.push({
+          itemKey,
+          lastAccessAt: 0,
+          offlineProtected: false,
+          sizeBytes,
+        });
+      }
+    }
 
     for (const entry of itemMetadataEntries) {
       if (!finalPersistedItemKeys.has(entry.key)) continue;
@@ -4038,32 +4216,27 @@ export function setupListQueryPersistence<
         getBudgetEvictedLastAccessAt(
           budgetEvictedItemRecency,
           itemKey,
-          entry.value,
+          entry.snapshot,
           itemCommitTimestamp,
         );
       inStateItemLastAccessAt.set(itemKey, lastAccessAt);
-      const sizeBytes = estimateAsyncItemEntrySizeBytes({
-        currentCustomMetadata: existingMetadata?.customMetadata,
-        itemKey,
-        lastAccessAt,
-        nextCustomMetadata: entry.metadata,
-        protectedKeysSnapshotSet: protectedRefs,
-        value: entry.value,
-      });
+      const sizeBytes =
+        itemSizesWhenAllFit?.get(itemKey) ??
+        getUnchangedItemSizeBytes(itemKey, entry.snapshot) ??
+        estimateAsyncItemEntrySizeBytes({
+          currentCustomMetadata: existingMetadata?.customMetadata,
+          itemKey,
+          lastAccessAt,
+          nextCustomMetadata: entry.metadata,
+          protectedKeysSnapshotSet: protectedRefs,
+          value: entry.value,
+        });
       finalItemSizeBytesByKey.set(itemKey, sizeBytes);
       itemCandidateEntries.push({
         itemKey,
         lastAccessAt,
         offlineProtected:
-          protectedItemKeys.has(itemKey) ||
-          protectedRefs?.has(
-            serializeProtectedRef({
-              key: itemKey,
-              kind: 'listQuery.item',
-              sessionKey,
-              storeName: config.storeName,
-            }),
-          ) === true,
+          protectedItemKeys.has(itemKey) || protectedRefItemKeys.has(itemKey),
         sizeBytes,
       });
     }
@@ -4111,7 +4284,7 @@ export function setupListQueryPersistence<
         budgetEvictedItemRecency.set(itemKey, {
           lastAccessAt:
             inStateItemLastAccessAt.get(itemKey) ?? itemCommitTimestamp,
-          snapshot: JSON.stringify(entry.value),
+          snapshot: entry.snapshot,
         });
       }
       finalItemDataByKey.delete(itemKey);
@@ -4140,7 +4313,7 @@ export function setupListQueryPersistence<
     for (const [queryKey, value] of finalQueryDataByKey) {
       if (!finalPersistedQueryKeys.has(queryKey)) continue;
 
-      const snapshot = JSON.stringify(value);
+      const snapshot = querySnapshots.get(queryKey) ?? JSON.stringify(value);
       const existingSnapshot = querySnapshotByKey.get(queryKey);
       if (
         existingSnapshot === snapshot &&
@@ -4165,7 +4338,7 @@ export function setupListQueryPersistence<
     for (const [itemKey, entry] of finalItemDataByKey) {
       if (!finalPersistedItemKeys.has(itemKey)) continue;
 
-      const snapshot = JSON.stringify(entry.value);
+      const snapshot = entry.snapshot;
       const existingSnapshot = itemSnapshotByKey.get(itemKey);
       if (
         existingSnapshot === snapshot &&

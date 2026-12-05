@@ -627,7 +627,7 @@ describe('list-query replay', () => {
     ).toMatchInlineSnapshot(`
       blockedResolutionCount: 0
       childResolutionCount: 1
-      createdAt: 1735689613010
+      createdAt: 1735689611010
       entityKey: '"temp:Parent offline'
       entityKind: 'item'
       id: 'offline-replay-nested-temp-create-chain-session:offline-replay-nested-temp-create-chain-store:"temp:Parent offline'
@@ -638,7 +638,7 @@ describe('list-query replay', () => {
       storeType: 'listQuery'
       syncState: 'resolution-required'
       tempId: 'temp:Parent offline'
-      updatedAt: 1735689613010
+      updatedAt: 1735689611010
     `);
     // Child entity is blocked by both the parent and the child-create resolutions
     expect(childEntity?.blockedByResolutionIds).toEqual(
@@ -670,7 +670,7 @@ describe('list-query replay', () => {
       "
       time   | query-items                                    |
       0      | Ada, Grace                                     | ui-initialized
-      3.01s  | Ada, Grace                                     | -- queue the root parent temp create
+      1.01s  | Ada, Grace                                     | -- queue the root parent temp create
       .      | Ada, Grace, Parent offline                     | ui-changed
       .      | Ada, Grace, Parent offline                     | offline:createUser queued
       .      | Ada, Grace, Parent offline                     | -- queue a nested child temp create depending on the parent
@@ -681,14 +681,14 @@ describe('list-query replay', () => {
       .      | Ada, Grace, Parent offline, Child blocked edit | offline:patchUserName queued
       .      | Ada, Grace, Parent offline, Child blocked edit | -- go online and exhaust parent replay to trigger cascading resolutions: the temp items are removed
       .      | Ada, Grace, Parent offline, Child blocked edit | offline:createUser replay-started
-      8.01s  | Ada, Grace, Parent offline, Child blocked edit | offline:createUser replay-started
-      13.01s | Ada, Grace, Parent offline, Child blocked edit | offline:createUser replay-started
+      6.01s  | Ada, Grace, Parent offline, Child blocked edit | offline:createUser replay-started
+      11.01s | Ada, Grace, Parent offline, Child blocked edit | offline:createUser replay-started
       .      | Ada, Grace, Parent offline, Child blocked edit | offline:createChildUser resolution-required
       .      | Ada, Grace, Parent offline, Child blocked edit | offline:createUser resolution-required
       .      | Ada, Grace, Parent offline, Child blocked edit | offline:patchUserName resolution-required
       .      | Ada, Grace                                     | ui-changed
-      13.02s | Ada, Grace                                     | 🔴 >list-fetch-started
-      13.82s | Ada, Grace                                     | 🔴 <list-fetch-finished (value: {"count":2})
+      11.02s | Ada, Grace                                     | 🔴 >list-fetch-started
+      11.82s | Ada, Grace                                     | 🔴 <list-fetch-finished (value: {"count":2})
       "
     `);
 
@@ -930,7 +930,7 @@ describe('list-query replay', () => {
     ).toMatchInlineSnapshot(`
       blockedResolutionCount: 1
       childResolutionCount: 1
-      createdAt: 1735689613010
+      createdAt: 1735689611010
       entityKey: '"temp:Linus offline'
       entityKind: 'item'
       id: 'offline-replay-temp-create-resolution-chain-session:offline-replay-temp-create-resolution-chain-store:"temp:Linus offline'
@@ -941,7 +941,7 @@ describe('list-query replay', () => {
       storeType: 'listQuery'
       syncState: 'resolution-required'
       tempId: 'temp:Linus offline'
-      updatedAt: 1735689613010
+      updatedAt: 1735689611010
     `);
     expect(patchUserExecute).not.toHaveBeenCalled();
 
@@ -999,29 +999,29 @@ describe('list-query replay', () => {
       "
       time   | query-items                    | query-status |
       0      | Ada, Grace                     | success      | [query-items, query-status] ui-initialized
-      3.01s  | Ada, Grace                     | success      | -- queue the temp create and a dependent edit while offline
+      1.01s  | Ada, Grace                     | success      | -- queue the temp create and a dependent edit while offline
       .      | Ada, Grace, Linus offline      | success      | [query-items] ui-changed
       .      | Ada, Grace, Linus offline      | success      | offline:createUser queued
       .      | Ada, Grace, Linus blocked edit | success      | [query-items] ui-changed
       .      | Ada, Grace, Linus blocked edit | success      | offline:patchUserName queued
       .      | Ada, Grace, Linus blocked edit | success      | -- go online and let the temp create exhaust replay retries
       .      | Ada, Grace, Linus blocked edit | success      | offline:createUser replay-started
-      8.01s  | Ada, Grace, Linus blocked edit | success      | offline:createUser replay-started
-      13.01s | Ada, Grace, Linus blocked edit | success      | offline:createUser replay-started
+      6.01s  | Ada, Grace, Linus blocked edit | success      | offline:createUser replay-started
+      11.01s | Ada, Grace, Linus blocked edit | success      | offline:createUser replay-started
       .      | Ada, Grace, Linus blocked edit | success      | offline:createUser resolution-required
       .      | Ada, Grace, Linus blocked edit | success      | offline:patchUserName resolution-required
       .      | Ada, Grace                     | success      | [query-items] ui-changed
-      13.02s | Ada, Grace                     | success      | 🔴 >list-fetch-started
-      13.82s | Ada, Grace                     | success      | 🔴 <list-fetch-finished (value: {"count":2})
-      14.82s | Ada, Grace                     | success      | -- retry the parent resolution so the remapped descendant replays too
+      11.02s | Ada, Grace                     | success      | 🔴 >list-fetch-started
+      11.82s | Ada, Grace                     | success      | 🔴 <list-fetch-finished (value: {"count":2})
+      12.82s | Ada, Grace                     | success      | -- retry the parent resolution so the remapped descendant replays too
       .      | Ada, Grace                     | success      | offline:createUser replay-started
-      16.02s | Ada, Grace                     | success      | [users||3] server-data-changed (value: {"id":3,"name":"Linus offline"})
+      14.02s | Ada, Grace                     | success      | [users||3] server-data-changed (value: {"id":3,"name":"Linus offline"})
       .      | Ada, Grace                     | success      | offline:createUser replay-finished
       .      | Ada, Grace                     | success      | offline:patchUserName replay-started
-      17.22s | Ada, Grace                     | success      | [users||3] server-data-changed (value: {"name":"Linus blocked edit"})
+      15.22s | Ada, Grace                     | success      | [users||3] server-data-changed (value: {"name":"Linus blocked edit"})
       .      | Ada, Grace                     | success      | offline:patchUserName replay-finished
-      17.23s | Ada, Grace                     | success      | 🟠 >list-fetch-started
-      18.03s | Ada, Grace                     | success      | 🟠 <list-fetch-finished (value: {"count":3})
+      15.23s | Ada, Grace                     | success      | 🟠 >list-fetch-started
+      16.03s | Ada, Grace                     | success      | 🟠 <list-fetch-finished (value: {"count":3})
       .      | Ada, Grace, Linus blocked edit | success      | [query-items] ui-changed
       "
     `);
@@ -1222,20 +1222,20 @@ describe('list-query replay', () => {
       "
       time   | query-items                      |
       0      | Ada, Grace                       | ui-initialized
-      3.01s  | Ada, Grace                       | -- queue a temp create and a dependent edit while offline
+      1.01s  | Ada, Grace                       | -- queue a temp create and a dependent edit while offline
       .      | Ada, Grace, Linus offline        | ui-changed
       .      | Ada, Grace, Linus offline        | offline:createUser queued
       .      | Ada, Grace, Linus discarded edit | ui-changed
       .      | Ada, Grace, Linus discarded edit | offline:patchUserName queued
       .      | Ada, Grace, Linus discarded edit | -- go online and let the parent temp create exhaust replay
       .      | Ada, Grace, Linus discarded edit | offline:createUser replay-started
-      8.01s  | Ada, Grace, Linus discarded edit | offline:createUser replay-started
-      13.01s | Ada, Grace, Linus discarded edit | offline:createUser replay-started
+      6.01s  | Ada, Grace, Linus discarded edit | offline:createUser replay-started
+      11.01s | Ada, Grace, Linus discarded edit | offline:createUser replay-started
       .      | Ada, Grace, Linus discarded edit | offline:createUser resolution-required
       .      | Ada, Grace, Linus discarded edit | offline:patchUserName resolution-required
       .      | Ada, Grace                       | ui-changed
-      13.02s | Ada, Grace                       | 🔴 >list-fetch-started
-      13.82s | Ada, Grace                       | 🔴 <list-fetch-finished (value: {"count":2})
+      11.02s | Ada, Grace                       | 🔴 >list-fetch-started
+      11.82s | Ada, Grace                       | 🔴 <list-fetch-finished (value: {"count":2})
       "
     `);
 
@@ -1406,23 +1406,23 @@ test('failed offline changes show the server rows once they need a decision, and
     "
     time   | rows               |
     0      | Ada, Grace         | [rows] ui-initialized
-    3.01s  | Ada, Grace         | -- offline: rename Ada and delete Grace
+    1.01s  | Ada, Grace         | -- offline: rename Ada and delete Grace
     .      | Ada renamed, Grace | [rows] ui-changed
     .      | Ada renamed, Grace | offline:patchUserName queued
     .      | Ada renamed        | [rows] ui-changed
     .      | Ada renamed        | offline:deleteUser queued
     .      | Ada renamed        | -- back online: the server rejects both changes until they need a resolution
     .      | Ada renamed        | offline:patchUserName replay-started
-    8.01s  | Ada renamed        | offline:patchUserName replay-started
-    13.01s | Ada renamed        | offline:patchUserName replay-started
+    6.01s  | Ada renamed        | offline:patchUserName replay-started
+    11.01s | Ada renamed        | offline:patchUserName replay-started
     .      | Ada renamed        | offline:patchUserName resolution-required
     .      | Ada renamed        | offline:deleteUser replay-started
-    18.01s | Ada renamed        | offline:deleteUser replay-started
-    23.01s | Ada renamed        | offline:deleteUser replay-started
+    16.01s | Ada renamed        | offline:deleteUser replay-started
+    21.01s | Ada renamed        | offline:deleteUser replay-started
     .      | Ada renamed        | offline:deleteUser resolution-required
-    23.02s | Ada renamed        | 🔴 >list-fetch-started
+    21.02s | Ada renamed        | 🔴 >list-fetch-started
     .      | Ada renamed        | 🟠 [users||2] >fetch-started
-    23.82s | Ada renamed        | 🔴 <list-fetch-finished (value: {"count":2})
+    21.82s | Ada renamed        | 🔴 <list-fetch-finished (value: {"count":2})
     .      | Ada, Grace         | [rows] ui-changed
     .      | Ada, Grace         | 🟠 [users||2] <fetch-finished (value: {"id":2,"name":"Grace"})
     "
@@ -1548,17 +1548,17 @@ test('a failed offline delete shows the item again on screens that only display 
     "
     time   | grace     |
     0      | Grace     | [grace] ui-initialized
-    3.01s  | Grace     | -- offline: delete Grace
+    1.01s  | Grace     | -- offline: delete Grace
     .      | - deleted | [grace] ui-changed
     .      | - deleted | offline:deleteUser queued
     .      | - deleted | -- back online: the server rejects the delete until it needs a resolution, then Grace is fetched again
     .      | - deleted | offline:deleteUser replay-started
-    8.01s  | - deleted | offline:deleteUser replay-started
-    13.01s | - deleted | offline:deleteUser replay-started
+    6.01s  | - deleted | offline:deleteUser replay-started
+    11.01s | - deleted | offline:deleteUser replay-started
     .      | - deleted | offline:deleteUser resolution-required
-    13.02s | - loading | [grace] ui-changed
+    11.02s | - loading | [grace] ui-changed
     .      | - loading | 🔴 [users||2] >fetch-started
-    13.82s | - loading | 🔴 [users||2] <fetch-finished (value: {"id":2,"name":"Grace"})
+    11.82s | - loading | 🔴 [users||2] <fetch-finished (value: {"id":2,"name":"Grace"})
     .      | Grace     | [grace] ui-changed
     "
   `);
@@ -1800,14 +1800,14 @@ describe('a failed offline creation with a client-generated id', () => {
       0      | -         | -          | -- offline: create Linus
       .      | -         | -          | offline:createUser queued
       .      | Linus     | Ada, Linus | [rows, linus] ui-initialized
-      3.01s  | Linus     | Ada, Linus | -- back online: the server rejects the creation until it needs a resolution, then Linus is removed
+      1.01s  | Linus     | Ada, Linus | -- back online: the server rejects the creation until it needs a resolution, then Linus is removed
       .      | Linus     | Ada, Linus | offline:createUser replay-started
-      8.01s  | Linus     | Ada, Linus | offline:createUser replay-started
-      13.01s | Linus     | Ada, Linus | offline:createUser replay-started
+      6.01s  | Linus     | Ada, Linus | offline:createUser replay-started
+      11.01s | Linus     | Ada, Linus | offline:createUser replay-started
       .      | Linus     | Ada, Linus | offline:createUser resolution-required
       .      | - deleted | Ada        | [rows, linus] ui-changed
-      13.02s | - deleted | Ada        | 🔴 >list-fetch-started
-      13.82s | - deleted | Ada        | 🔴 <list-fetch-finished (value: {"count":1})
+      11.02s | - deleted | Ada        | 🔴 >list-fetch-started
+      11.82s | - deleted | Ada        | 🔴 <list-fetch-finished (value: {"count":1})
       "
     `);
 
@@ -1868,15 +1868,15 @@ describe('a failed offline creation with a client-generated id', () => {
       0      | -         | -          | -- offline: create Linus
       .      | -         | -          | offline:createUser queued
       .      | Linus     | Ada, Linus | [rows, linus] ui-initialized
-      3.01s  | Linus     | Ada, Linus | -- back online: the creation reaches the server, its retries are rejected, Linus is removed, then restored from the server
+      1.01s  | Linus     | Ada, Linus | -- back online: the creation reaches the server, its retries are rejected, Linus is removed, then restored from the server
       .      | Linus     | Ada, Linus | offline:createUser replay-started
-      4.21s  | Linus     | Ada, Linus | [users||3] server-data-changed (value: {"id":3,"name":"Linus"})
-      9.21s  | Linus     | Ada, Linus | offline:createUser replay-started
-      14.21s | Linus     | Ada, Linus | offline:createUser replay-started
+      2.21s  | Linus     | Ada, Linus | [users||3] server-data-changed (value: {"id":3,"name":"Linus"})
+      7.21s  | Linus     | Ada, Linus | offline:createUser replay-started
+      12.21s | Linus     | Ada, Linus | offline:createUser replay-started
       .      | Linus     | Ada, Linus | offline:createUser resolution-required
       .      | - deleted | Ada        | [rows, linus] ui-changed
-      14.22s | - deleted | Ada        | 🔴 >list-fetch-started
-      15.02s | - deleted | Ada        | 🔴 <list-fetch-finished (value: {"count":2})
+      12.22s | - deleted | Ada        | 🔴 >list-fetch-started
+      13.02s | - deleted | Ada        | 🔴 <list-fetch-finished (value: {"count":2})
       .      | Linus     | Ada, Linus | [rows, linus] ui-changed
       "
     `);
@@ -1962,15 +1962,15 @@ describe('a failed offline creation with a client-generated id', () => {
       .      | -         | -             | offline:createUser queued
       1s     | -         | -             | offline:patchUserName queued
       .      | Linus T.  | Ada, Linus T. | [rows, linus] ui-initialized
-      3s     | Linus T.  | Ada, Linus T. | -- back online: the creation is rejected until it needs a resolution, then Linus is removed
+      2.01s  | Linus T.  | Ada, Linus T. | -- back online: the creation is rejected until it needs a resolution, then Linus is removed
       .      | Linus T.  | Ada, Linus T. | offline:createUser replay-started
-      8s     | Linus T.  | Ada, Linus T. | offline:createUser replay-started
-      13s    | Linus T.  | Ada, Linus T. | offline:createUser replay-started
+      7.01s  | Linus T.  | Ada, Linus T. | offline:createUser replay-started
+      12.01s | Linus T.  | Ada, Linus T. | offline:createUser replay-started
       .      | Linus T.  | Ada, Linus T. | offline:createUser resolution-required
       .      | Linus T.  | Ada, Linus T. | offline:patchUserName resolution-required
       .      | - deleted | Ada           | [rows, linus] ui-changed
-      13.01s | - deleted | Ada           | 🔴 >list-fetch-started
-      13.81s | - deleted | Ada           | 🔴 <list-fetch-finished (value: {"count":1})
+      12.02s | - deleted | Ada           | 🔴 >list-fetch-started
+      12.82s | - deleted | Ada           | 🔴 <list-fetch-finished (value: {"count":1})
       "
     `);
 
@@ -2043,15 +2043,15 @@ describe('a failed offline creation with a client-generated id', () => {
       .      | -         | -                 | offline:createManager queued
       .      | -         | -                 | offline:createUser queued
       .      | Linus     | Ada, Grace, Linus | [rows, linus] ui-initialized
-      3.01s  | Linus     | Ada, Grace, Linus | -- back online: Grace is rejected until she needs a resolution, then Grace and Linus are removed
+      1.01s  | Linus     | Ada, Grace, Linus | -- back online: Grace is rejected until she needs a resolution, then Grace and Linus are removed
       .      | Linus     | Ada, Grace, Linus | offline:createManager replay-started
-      8.01s  | Linus     | Ada, Grace, Linus | offline:createManager replay-started
-      13.01s | Linus     | Ada, Grace, Linus | offline:createManager replay-started
+      6.01s  | Linus     | Ada, Grace, Linus | offline:createManager replay-started
+      11.01s | Linus     | Ada, Grace, Linus | offline:createManager replay-started
       .      | Linus     | Ada, Grace, Linus | offline:createManager resolution-required
       .      | Linus     | Ada, Grace, Linus | offline:createUser resolution-required
       .      | - deleted | Ada               | [rows, linus] ui-changed
-      13.02s | - deleted | Ada               | 🔴 >list-fetch-started
-      13.82s | - deleted | Ada               | 🔴 <list-fetch-finished (value: {"count":1})
+      11.02s | - deleted | Ada               | 🔴 >list-fetch-started
+      11.82s | - deleted | Ada               | 🔴 <list-fetch-finished (value: {"count":1})
       "
     `);
 

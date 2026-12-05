@@ -744,14 +744,11 @@ describe('async storage efficiency: list-query', () => {
     expect(refetchOperations).toMatchInlineSnapshot(`
       "
       time   |
-      1.81s  | 👁️ #1 file-open ❌ tsdf/sess1/lq-item-invalidation-flow/lq._i.r.json
-             |    └ (queries index)
-             ·
-      1.853s | ✍️ #2 tsdf/sess1/lq-item-invalidation-flow/li.h~228010772.p.json
+      1.852s | ✍️ #1 tsdf/sess1/lq-item-invalidation-flow/li.h~228010772.p.json
              |    └ (item data, <"users||1>) | 0.06 kb -> 0.05 kb
-      1.857s | ✍️ #3 tsdf/sess1/lq-item-invalidation-flow/li._i.r.json
+      1.856s | ✍️ #2 tsdf/sess1/lq-item-invalidation-flow/li._i.r.json
              |    └ (items index) | 0.12 kb -> 0.12 kb
-      1.859s | end
+      1.858s | end
       "
     `);
   });
@@ -1430,20 +1427,11 @@ describe('async storage efficiency: list-query', () => {
       `);
 
     // The two follow-up flushes must not have produced any item entry
-    // removals or re-writes — the persisted set is already stable. The only
-    // captured operations are failed opens of the queries index (this test
-    // never persists a query, so the file does not exist): read-only probes,
-    // no writes and no removals.
-    expect(churnCapture.finish().timelineString).toMatchInlineSnapshot(`
-      "
-      time   |
-      1.81s  | 👁️ #1 file-open ❌ tsdf/sess1/lq-item-budget-stability/lq._i.r.json
-             |    └ (queries index)
-             ·
-      4.721s | 👁️ #1 file-open ❌ tsdf/sess1/lq-item-budget-stability/lq._i.r.json
-             |    └ (queries index)
-      4.722s | end
-      "
-    `);
+    // removals or re-writes — the persisted set is already stable. They don't
+    // read storage either: the known sizes show that everything fits the
+    // byte budget, so the stored metadata isn't listed.
+    expect(churnCapture.finish().timelineString).toMatchInlineSnapshot(
+      `"empty"`,
+    );
   });
 });

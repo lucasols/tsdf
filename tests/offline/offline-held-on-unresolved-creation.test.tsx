@@ -248,28 +248,28 @@ describe('tasks whose creation waits for a manual decision', () => {
       "
       time   | tasks                                  |
       0      | Write report, Review budget            | [tasks] ui-initialized
-      3.01s  | Write report, Review budget, Plan trip | [tasks] ui-changed
+      1.01s  | Write report, Review budget, Plan trip | [tasks] ui-changed
       .      | Write report, Review budget, Plan trip | offline:createTask queued
       .      | Write report, Review budget, Plan trip | offline:createTask replay-started
-      8.01s  | Write report, Review budget, Plan trip | offline:createTask replay-started
-      13.01s | Write report, Review budget, Plan trip | offline:createTask replay-started
+      6.01s  | Write report, Review budget, Plan trip | offline:createTask replay-started
+      11.01s | Write report, Review budget, Plan trip | offline:createTask replay-started
       .      | Write report, Review budget, Plan trip | offline:createTask resolution-required
       .      | Write report, Review budget            | [tasks] ui-changed
-      13.02s | Write report, Review budget            | 🔴 >list-fetch-started
-      13.82s | Write report, Review budget            | 🔴 <list-fetch-finished (value: {"count":2})
-      14.82s | Write report, Review budget            | -- delete the task whose creation waits for a decision
+      11.02s | Write report, Review budget            | 🔴 >list-fetch-started
+      11.82s | Write report, Review budget            | 🔴 <list-fetch-finished (value: {"count":2})
+      12.82s | Write report, Review budget            | -- delete the task whose creation waits for a decision
       .      | Write report, Review budget            | offline:deleteTask resolution-required
       .      | Write report, Review budget            | offline:deleteTask queued
       .      | Write report, Review budget            | -- the user asks to send the creation again
       .      | Write report, Review budget            | offline:createTask replay-started
-      16.02s | Write report, Review budget            | [tasks||3] server-data-changed (value: {"id":3,"name":"Plan trip"})
+      14.02s | Write report, Review budget            | [tasks||3] server-data-changed (value: {"id":3,"name":"Plan trip"})
       .      | Write report, Review budget            | offline:createTask replay-finished
       .      | Write report, Review budget            | offline:deleteTask replay-started
       .      | Write report, Review budget            | [tasks||3] >delete-item-started (value: {"id":3,"name":"Plan trip"})
-      16.86s | Write report, Review budget            | [tasks||3] <delete-item-persisted (value: {"id":3,"name":"Plan trip"})
-      17.22s | Write report, Review budget            | offline:deleteTask replay-finished
-      17.23s | Write report, Review budget            | 🟠 >list-fetch-started
-      18.03s | Write report, Review budget            | 🟠 <list-fetch-finished (value: {"count":2})
+      14.86s | Write report, Review budget            | [tasks||3] <delete-item-persisted (value: {"id":3,"name":"Plan trip"})
+      15.22s | Write report, Review budget            | offline:deleteTask replay-finished
+      15.23s | Write report, Review budget            | 🟠 >list-fetch-started
+      16.03s | Write report, Review budget            | 🟠 <list-fetch-finished (value: {"count":2})
       "
     `);
 
@@ -939,37 +939,37 @@ describe('tasks created with a client-generated id whose creation waits for a ma
       "
       time   | tasks                                         |
       0      | Write report, Review budget                   | [tasks] ui-initialized
-      3.01s  | Write report, Review budget                   | -- offline: create task 50 and rename it
+      1.01s  | Write report, Review budget                   | -- offline: create task 50 and rename it
       .      | Write report, Review budget, Plan trip        | [tasks] ui-changed
       .      | Write report, Review budget, Plan trip        | offline:createTaskWithId queued
-      4.01s  | Write report, Review budget, Plan summer trip | [tasks] ui-changed
+      2.01s  | Write report, Review budget, Plan summer trip | [tasks] ui-changed
       .      | Write report, Review budget, Plan summer trip | offline:renameTask queued
       .      | Write report, Review budget, Plan summer trip | -- back online: the creation keeps failing until it needs a decision
       .      | Write report, Review budget, Plan summer trip | offline:createTaskWithId replay-started
-      9.01s  | Write report, Review budget, Plan summer trip | offline:createTaskWithId replay-started
-      14.01s | Write report, Review budget, Plan summer trip | offline:createTaskWithId replay-started
+      7.01s  | Write report, Review budget, Plan summer trip | offline:createTaskWithId replay-started
+      12.01s | Write report, Review budget, Plan summer trip | offline:createTaskWithId replay-started
       .      | Write report, Review budget, Plan summer trip | offline:createTaskWithId resolution-required
       .      | Write report, Review budget, Plan summer trip | offline:renameTask resolution-required
       .      | Write report, Review budget                   | [tasks] ui-changed
-      14.02s | Write report, Review budget                   | 🔴 >list-fetch-started
-      14.82s | Write report, Review budget                   | 🔴 <list-fetch-finished (value: {"count":2})
-      15.82s | Write report, Review budget                   | -- online: rename the task whose creation waits for a decision
+      12.02s | Write report, Review budget                   | 🔴 >list-fetch-started
+      12.82s | Write report, Review budget                   | 🔴 <list-fetch-finished (value: {"count":2})
+      13.82s | Write report, Review budget                   | -- online: rename the task whose creation waits for a decision
       .      | Write report, Review budget                   | offline:renameTask resolution-required
       .      | Write report, Review budget                   | offline:renameTask queued
       .      | Write report, Review budget                   | -- the user asks to send the creation again
       .      | Write report, Review budget                   | offline:createTaskWithId replay-started
-      17.02s | Write report, Review budget                   | [tasks||50] server-data-changed (value: {"id":50,"name":"Plan trip"})
+      15.02s | Write report, Review budget                   | [tasks||50] server-data-changed (value: {"id":50,"name":"Plan trip"})
       .      | Write report, Review budget                   | offline:createTaskWithId replay-finished
       .      | Write report, Review budget                   | offline:renameTask replay-started
-      17.03s | Write report, Review budget                   | 🟠 [tasks||50] >fetch-started
-      17.83s | Write report, Review budget                   | 🟠 [tasks||50] <fetch-finished (value: {"id":50,"name":"Plan trip"})
-      18.22s | Write report, Review budget                   | [tasks||50] server-data-changed (value: {"name":"Plan summer trip"})
+      15.03s | Write report, Review budget                   | 🟠 [tasks||50] >fetch-started
+      15.83s | Write report, Review budget                   | 🟠 [tasks||50] <fetch-finished (value: {"id":50,"name":"Plan trip"})
+      16.22s | Write report, Review budget                   | [tasks||50] server-data-changed (value: {"name":"Plan summer trip"})
       .      | Write report, Review budget                   | offline:renameTask replay-finished
       .      | Write report, Review budget                   | offline:renameTask replay-started
-      19.42s | Write report, Review budget                   | [tasks||50] server-data-changed (value: {"name":"Plan winter trip"})
+      17.42s | Write report, Review budget                   | [tasks||50] server-data-changed (value: {"name":"Plan winter trip"})
       .      | Write report, Review budget                   | offline:renameTask replay-finished
-      19.43s | Write report, Review budget                   | 🟡 >list-fetch-started
-      20.23s | Write report, Review budget                   | 🟡 <list-fetch-finished (value: {"count":3})
+      17.43s | Write report, Review budget                   | 🟡 >list-fetch-started
+      18.23s | Write report, Review budget                   | 🟡 <list-fetch-finished (value: {"count":3})
       .      | Write report, Review budget, Plan winter trip | [tasks] ui-changed
       "
     `);
@@ -1317,12 +1317,12 @@ describe('tasks whose creation waits for a conflict decision', () => {
     expect(env.timelineString).toMatchInlineSnapshot(`
       "
       time  | tasks                                             |
-      4.82s | Write report, Review budget                       | -- timeline-cleared
+      2.82s | Write report, Review budget                       | -- timeline-cleared
       .     | Write report, Review budget                       | offline:createSubtask replay-started
-      6.02s | Write report, Review budget                       | [tasks||3] server-data-changed (value: {"id":3,"name":"Pack bags","parentId":"tasks||9"})
+      4.02s | Write report, Review budget                       | [tasks||3] server-data-changed (value: {"id":3,"name":"Pack bags","parentId":"tasks||9"})
       .     | Write report, Review budget                       | offline:createSubtask replay-finished
-      6.03s | Write report, Review budget                       | 🟠 >list-fetch-started
-      6.83s | Write report, Review budget                       | 🟠 <list-fetch-finished (value: {"count":4})
+      4.03s | Write report, Review budget                       | 🟠 >list-fetch-started
+      4.83s | Write report, Review budget                       | 🟠 <list-fetch-finished (value: {"count":4})
       .     | Write report, Review budget, Plan trip, Pack bags | [tasks] ui-changed
       "
     `);
