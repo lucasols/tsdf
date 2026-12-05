@@ -133,34 +133,61 @@ export function mergeManagedAsyncStorageCustomMetadata(
   scope: AsyncStorageNamespaceScope,
   key: string,
 ): Record<string, unknown> | undefined {
-  const merged: Record<string, unknown> = {
-    ...(currentCustomMetadata ?? {}),
-    ...(nextCustomMetadata ?? {}),
-  };
-  // A key the next metadata sets to `undefined` is no longer set: it must not
-  // keep its stored value
-  for (const metadataKey of Object.keys(merged)) {
-    if (merged[metadataKey] === undefined) delete merged[metadataKey];
-  }
-  const mergedCustomMetadata =
-    Object.keys(merged).length > 0 ? merged : undefined;
-
-  if (protectedKeysSnapshotSet !== null) {
-    return setOfflineProtectionMetadata(
-      mergedCustomMetadata,
-      protectedKeysSnapshotSet?.has(
-        serializeProtectedRef({ ...scope, key }),
-      ) === true ||
-        isAsyncStorageMetadataOfflineProtected(nextCustomMetadata) ||
-        isAsyncStorageMetadataOfflineProtected(currentCustomMetadata),
-    );
-  }
-
-  return setOfflineProtectionMetadata(
-    mergedCustomMetadata,
+  const offlineProtected =
     isAsyncStorageMetadataOfflineProtected(nextCustomMetadata) ||
-      isAsyncStorageMetadataOfflineProtected(currentCustomMetadata),
-  );
+    isAsyncStorageMetadataOfflineProtected(currentCustomMetadata) ||
+    (protectedKeysSnapshotSet !== null &&
+      protectedKeysSnapshotSet !== undefined &&
+      protectedKeysSnapshotSet.size > 0 &&
+      protectedKeysSnapshotSet.has(serializeProtectedRef({ ...scope, key })));
+
+  // Same as spreading the next metadata over the current one, without the
+  // keys set to `undefined`: a key the next metadata sets to `undefined` is no
+  // longer set and must not keep its stored value. Built key by key because
+  // this runs for every entry a save sizes or writes, and deleting keys from
+  // a spread object is several times slower.
+  const merged: Record<string, unknown> = {};
+  let hasKeys = false;
+  if (currentCustomMetadata !== undefined) {
+    for (const metadataKey of Object.keys(currentCustomMetadata)) {
+      const value =
+        nextCustomMetadata !== undefined &&
+        Object.hasOwn(nextCustomMetadata, metadataKey)
+          ? nextCustomMetadata[metadataKey]
+          : currentCustomMetadata[metadataKey];
+      if (value === undefined) continue;
+      if (metadataKey === 'o') {
+        if (offlineProtected) merged.o = true;
+        continue;
+      }
+      merged[metadataKey] = value;
+      hasKeys = true;
+    }
+  }
+  if (nextCustomMetadata !== undefined) {
+    for (const metadataKey of Object.keys(nextCustomMetadata)) {
+      if (
+        currentCustomMetadata !== undefined &&
+        Object.hasOwn(currentCustomMetadata, metadataKey)
+      ) {
+        continue;
+      }
+      const value = nextCustomMetadata[metadataKey];
+      if (value === undefined) continue;
+      if (metadataKey === 'o') {
+        if (offlineProtected) merged.o = true;
+        continue;
+      }
+      merged[metadataKey] = value;
+      hasKeys = true;
+    }
+  }
+
+  if (offlineProtected) {
+    merged.o = true;
+    return merged;
+  }
+  return hasKeys ? merged : undefined;
 }
 const ASYNC_METADATA_LAST_ACCESS_AT_KEY = 'a';
 const ASYNC_METADATA_VERSION_KEY = 'v';

@@ -1145,6 +1145,14 @@ type PersistentStorageNamespaceHandle<
     entryKeys: string[],
     options?: { touch?: AsyncStorageTouchMode },
   ): Promise<Array<T | null>>;
+  /**
+   * Like `loadMany`, with the size each entry was stored with when the adapter
+   * keeps it (async adapters), so callers don't estimate it again
+   */
+  loadManyWithSizes(
+    entryKeys: string[],
+    options?: { touch?: AsyncStorageTouchMode },
+  ): Promise<Array<{ data: T; sizeBytes: number | undefined } | null>>;
   /** Resolves with whether the entry was written, see `commit` */
   save(entryKey: string, data: T): Promise<boolean>;
   replaceAll(entries: Array<{ data: T; key: string }>): Promise<void>;
@@ -1801,6 +1809,14 @@ export function createPersistentStorageNamespaceHandle<
     entryKeys: string[],
     options: { touch?: AsyncStorageTouchMode } = {},
   ): Promise<Array<T | null>> {
+    const entries = await loadManyWithSizes(entryKeys, options);
+    return entries.map((entry) => (entry === null ? null : entry.data));
+  }
+
+  async function loadManyWithSizes(
+    entryKeys: string[],
+    options: { touch?: AsyncStorageTouchMode } = {},
+  ): Promise<Array<{ data: T; sizeBytes: number | undefined } | null>> {
     if (entryKeys.length === 0) return [];
 
     const startTime = import.meta.env.DEV
@@ -1855,7 +1871,7 @@ export function createPersistentStorageNamespaceHandle<
             return null;
           }
 
-          return decoded;
+          return { data: decoded, sizeBytes: entry.metadata.sizeBytes };
         });
 
         if (staleKeys.length > 0) {
@@ -1895,7 +1911,9 @@ export function createPersistentStorageNamespaceHandle<
           },
         );
       }
-      return values;
+      return values.map((value) =>
+        value === null ? null : { data: value, sizeBytes: undefined },
+      );
     } catch (error) {
       if (import.meta.env.DEV) {
         logPersistentStorageOperation(
@@ -2435,6 +2453,7 @@ export function createPersistentStorageNamespaceHandle<
     readEntry,
     load,
     loadMany,
+    loadManyWithSizes,
     save,
     replaceAll,
     remove,

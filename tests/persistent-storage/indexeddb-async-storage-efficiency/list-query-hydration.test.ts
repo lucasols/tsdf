@@ -1321,10 +1321,22 @@ describe('indexeddb async storage efficiency: list-query', () => {
     // follows have no user data to parse. The save used to parse the kept
     // JSON snapshot of every restored user again, only to discard the result.
     const jsonParse = vi.spyOn(JSON, 'parse');
+    const jsonStringify = vi.spyOn(JSON, 'stringify');
     renderHook(() =>
       env.apiStore.useListQuery(usersQuery, { disableRefetchOnMount: true }),
     );
     await settleIndexedDbStorage();
+    const restoreUserSerializations = jsonStringify.mock.results.filter(
+      (result) =>
+        typeof result.value === 'string' &&
+        result.value.includes('"name":"User '),
+    );
+    jsonStringify.mockRestore();
+    // Each user is serialized twice: once by the restore, for the snapshot a
+    // save compares against, and once by the first save, which runs here too,
+    // to compare it. Their sizes come with the stored entries: estimating
+    // them used to serialize every user a third time.
+    expect(restoreUserSerializations.length).toBe(userIds.length * 2);
     await advanceTime(1100);
     await settleIndexedDbStorage();
     const userDataParses = jsonParse.mock.calls.filter(([text]) =>

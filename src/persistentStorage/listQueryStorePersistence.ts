@@ -1355,6 +1355,8 @@ export function setupListQueryPersistence<
       item: ItemState;
       itemQuery: TSDFItemQuery<ItemPayload>;
     },
+    // The size the entry was stored with, when the adapter keeps it
+    storedSizeBytes?: number,
   ): void {
     hydratedPersistedItemKeys.add(itemKey);
     syncHydrationItemMissCache.clear(itemKey);
@@ -1365,6 +1367,8 @@ export function setupListQueryPersistence<
         itemKey,
         getLocalStorageItemEntrySizeBytes(persisted),
       );
+    } else if (storedSizeBytes !== undefined) {
+      itemSizeBytesByKey.set(itemKey, storedSizeBytes);
     } else {
       // The metadata a save stores for the item, so that its remembered size
       // matches the size it is stored with
@@ -1764,14 +1768,19 @@ export function setupListQueryPersistence<
     );
     if (itemKeysToLoad.length === 0) return;
 
-    const cachedItems = await itemNamespace.loadMany(itemKeysToLoad, {
+    const cachedItems = await itemNamespace.loadManyWithSizes(itemKeysToLoad, {
       touch: 'never',
     });
 
     for (const [index, itemKey] of itemKeysToLoad.entries()) {
       const cachedItem = cachedItems[index];
       if (cachedItem) {
-        rememberHydratedItem(itemKey, cachedItem);
+        rememberHydratedItem(
+          itemKey,
+          cachedItem.data,
+          undefined,
+          cachedItem.sizeBytes,
+        );
       }
     }
   }
@@ -2038,6 +2047,7 @@ export function setupListQueryPersistence<
     cached: PersistedListQueryItemData<ItemState | StorageState> | null,
     currentGeneration: number,
     toMaterialize: Parameters<typeof materializeHydratedItemStates>[0],
+    storedSizeBytes?: number,
   ): boolean {
     if (currentGeneration !== generation || !storeRef) {
       return false;
@@ -2065,7 +2075,7 @@ export function setupListQueryPersistence<
       return false;
     }
 
-    rememberHydratedItem(itemKey, cached, itemState);
+    rememberHydratedItem(itemKey, cached, itemState, storedSizeBytes);
 
     if (storeRef.state.itemQueries[itemKey] !== undefined) {
       return (
@@ -2198,20 +2208,22 @@ export function setupListQueryPersistence<
     if (batchKeys.length > 0) {
       const currentGeneration = generation;
       const batchPromise = itemNamespace
-        .loadMany(batchKeys, { touch: 'coarse' })
+        .loadManyWithSizes(batchKeys, { touch: 'coarse' })
         .then((cachedEntries) => {
           const resolved = new Map<string, boolean>();
           const toMaterialize: Parameters<
             typeof materializeHydratedItemStates
           >[0] = [];
           for (const [index, itemKey] of batchKeys.entries()) {
+            const cachedEntry = cachedEntries[index] ?? null;
             resolved.set(
               itemKey,
               resolveAsyncPreloadedItem(
                 itemKey,
-                cachedEntries[index] ?? null,
+                cachedEntry?.data ?? null,
                 currentGeneration,
                 toMaterialize,
+                cachedEntry?.sizeBytes,
               ),
             );
           }
