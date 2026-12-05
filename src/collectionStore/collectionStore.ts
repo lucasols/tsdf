@@ -1077,17 +1077,13 @@ export function createCollectionStore<
     id,
     persistentStorageConfig?.offline !== undefined,
   );
-  const getSessionKeyBase =
+  const getSessionKeyForRuntime =
     import.meta.env.TEST && testOptions
       ? wrapGetSessionKeyForTest(
           storeManager.getSessionKey,
           testOptions.onSessionKeyChanged,
         )
       : storeManager.getSessionKey;
-  // The offline session reads the same `storeManager.getSessionKey`, so the
-  // store doesn't compare both: apps may read cookies or storage in it, and the
-  // hooks call it on every render.
-  const getSessionKeyForRuntime = getSessionKeyBase;
   const errorNormalizer = storeManager.errorNormalizer;
   const resolvedOfflineSessionForPersistentStorage =
     persistentStorageConfig?.offline === undefined
