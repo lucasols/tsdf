@@ -1919,7 +1919,23 @@ export function createListQueryStore<
     };
   }
 
+  // the check counts every cached entry, and it runs on each hook unmount: a
+  // list unmounting many rows at once would count the whole cache per row. The
+  // state is immutable, so the result is reused while it doesn't change
+  let lastLimitCheck: { state: unknown; exceedsLimits: boolean } | null = null;
+
   function shouldScheduleCacheLimitEnforcement(): boolean {
+    if (lastLimitCheck?.state !== store.state) {
+      lastLimitCheck = {
+        state: store.state,
+        exceedsLimits: cacheExceedsLimits(),
+      };
+    }
+
+    return lastLimitCheck.exceedsLimits;
+  }
+
+  function cacheExceedsLimits(): boolean {
     if (Object.keys(store.state.queries).length > maxQueries) {
       return true;
     }
