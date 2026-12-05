@@ -44,6 +44,7 @@ import {
 } from '../utils/storeShared';
 import {
   excludeLoadedFields,
+  noFields,
   fallbackItemHasRequestedFields,
   getGenuinelyMissingRequestedFields,
   getPendingInvalidationPriorityOfFields,
@@ -507,7 +508,7 @@ export function useMultipleListQueries<
   );
 
   const getUnresolvedPendingInvalidationFields = useCallback(
-    (itemKey: string, state?: State): string[] => {
+    (itemKey: string, state?: State): readonly string[] => {
       const itemFieldInvalidationFields = state
         ? state.itemFieldInvalidationFields
         : store.state.itemFieldInvalidationFields;
@@ -516,13 +517,17 @@ export function useMultipleListQueries<
         return stateInvalidationFields;
       }
 
+      // The selectors call this for every item of every query on each store
+      // change, and most items have no pending invalidation.
+      const pendingFields = itemPendingInvalidationFields.get(itemKey);
+      if (!pendingFields) return noFields;
+
       const itemLoadedFields = state
         ? state.itemLoadedFields
         : store.state.itemLoadedFields;
-      const pendingFields = itemPendingInvalidationFields.get(itemKey);
       return excludeLoadedFields(
         itemLoadedFields[itemKey],
-        pendingFields && Array.from(pendingFields.keys()),
+        Array.from(pendingFields.keys()),
       );
     },
     [itemPendingInvalidationFields, store],
@@ -536,6 +541,16 @@ export function useMultipleListQueries<
       let highestPriority: FetchType | undefined;
 
       for (const itemKey of itemKeys) {
+        const pendingFieldPriorities =
+          itemPendingInvalidationFields.get(itemKey);
+        const fullInvalidationPriority =
+          itemsPendingFullInvalidation.get(itemKey);
+        // Only the tracked priorities below can contribute; most items have
+        // none.
+        if (!pendingFieldPriorities && fullInvalidationPriority === undefined) {
+          continue;
+        }
+
         const loadedFields = store.state.itemLoadedFields[itemKey];
         // Adopt only the priorities owed to the fields this hook actually
         // requests — a leftover obligation on an undisplayed field must not
@@ -549,10 +564,8 @@ export function useMultipleListQueries<
           requestedFields,
           loadedFields,
           getUnresolvedPendingInvalidationFields(itemKey),
-          itemPendingInvalidationFields.get(itemKey),
-          loadedFields === '*'
-            ? undefined
-            : itemsPendingFullInvalidation.get(itemKey),
+          pendingFieldPriorities,
+          loadedFields === '*' ? undefined : fullInvalidationPriority,
         );
         if (itemPriority) {
           highestPriority = higherFetchType(highestPriority, itemPriority);
@@ -1223,50 +1236,64 @@ export function useMultipleListQueries<
             };
           }
 
-          const unresolvedFields = Array.from(
-            new Set(
-              effectiveQuery.query.items.flatMap((itemKey) =>
-                getUnresolvedPendingInvalidationFields(itemKey, state),
-              ),
-            ),
-          ).sort();
-          const requestedFields = Array.isArray(queryConfig.fields)
-            ? queryConfig.fields
-            : undefined;
+          const requestedFields =
+            Array.isArray(queryConfig.fields) && queryConfig.fields.length > 0
+              ? queryConfig.fields
+              : undefined;
+          // Unions over the query's items. This runs on every store change
+          // (e.g. each realtime invalidation), so it must stay linear in the
+          // item count: a full invalidation makes every item report every
+          // requested field.
+          const unresolvedFields = new Set<string>();
+          const missingRequestedFields = new Set<string>();
 
-          const missingRequestedFields =
-            requestedFields && requestedFields.length > 0
-              ? effectiveQuery.query.items
-                  .flatMap((itemKey) => {
-                    return getStaleOrMissingRequestedFields(
-                      itemKey,
-                      state.itemLoadedFields[itemKey],
-                      state.items[itemKey],
-                      requestedFields,
-                      partialResources.inferFields,
-                      itemsPendingFullInvalidation,
-                      getUnresolvedPendingInvalidationFields(itemKey, state),
-                    );
-                  })
-                  .filter(
-                    (field, index, array) => array.indexOf(field) === index,
-                  )
-                  .sort()
-              : [];
-
-          let unresolvedInvalidationFieldsKey = '';
           if (queryConfig.fields === '*') {
-            unresolvedInvalidationFieldsKey = JSON.stringify(unresolvedFields);
-          } else if (
-            Array.isArray(queryConfig.fields) &&
-            queryConfig.fields.length > 0
-          ) {
-            unresolvedInvalidationFieldsKey = JSON.stringify(
-              unresolvedFields.filter((field) =>
-                queryConfig.fields?.includes(field),
-              ),
-            );
+            for (const itemKey of effectiveQuery.query.items) {
+              for (const field of getUnresolvedPendingInvalidationFields(
+                itemKey,
+                state,
+              )) {
+                unresolvedFields.add(field);
+              }
+            }
+          } else if (requestedFields) {
+            for (const itemKey of effectiveQuery.query.items) {
+              const itemUnresolvedFields =
+                getUnresolvedPendingInvalidationFields(itemKey, state);
+
+              for (const field of itemUnresolvedFields) {
+                if (requestedFields.includes(field)) {
+                  unresolvedFields.add(field);
+                }
+              }
+
+              for (const field of getStaleOrMissingRequestedFields(
+                itemKey,
+                state.itemLoadedFields[itemKey],
+                state.items[itemKey],
+                requestedFields,
+                partialResources.inferFields,
+                itemsPendingFullInvalidation,
+                itemUnresolvedFields,
+              )) {
+                missingRequestedFields.add(field);
+              }
+
+              // No other item can add a field once both unions hold every
+              // requested field.
+              if (
+                unresolvedFields.size === requestedFields.length &&
+                missingRequestedFields.size === requestedFields.length
+              ) {
+                break;
+              }
+            }
           }
+
+          const unresolvedInvalidationFieldsKey =
+            queryConfig.fields === '*' || requestedFields
+              ? JSON.stringify(Array.from(unresolvedFields).sort())
+              : '';
 
           const pendingInvalidationPriority =
             queryConfig.fields === '*'
@@ -1287,7 +1314,9 @@ export function useMultipleListQueries<
             status: effectiveQuery.query.status,
             refetchOnMount: query?.refetchOnMount ?? null,
             queryItemKeys: effectiveQuery.query.items,
-            missingRequestedFieldsKey: JSON.stringify(missingRequestedFields),
+            missingRequestedFieldsKey: JSON.stringify(
+              Array.from(missingRequestedFields).sort(),
+            ),
             unresolvedInvalidationFieldsKey,
             pendingInvalidationPriority: pendingInvalidationPriority ?? null,
           };

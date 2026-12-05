@@ -2324,6 +2324,12 @@ export function createCollectionStore<
     priority: FetchType = 'highPriority',
   ): void {
     const itemsKey = getItemsKeyArray(itemPayload);
+    // Applied in one state update after the loop: a predicate matching many
+    // items would otherwise notify every subscriber once per item.
+    const invalidatedItems = new Map<
+      string,
+      TSFDCollectionItem<ItemState, ItemPayload>
+    >();
 
     for (const { itemKey } of itemsKey) {
       const item = store.state[itemKey];
@@ -2338,16 +2344,24 @@ export function createCollectionStore<
 
       if (currentInvalidationPriority >= newInvalidationPriority) continue;
 
-      store.produceState(
-        (draft) => {
+      invalidatedItems.set(itemKey, item);
+    }
+
+    if (invalidatedItems.size === 0) return;
+
+    store.produceState(
+      (draft) => {
+        for (const itemKey of invalidatedItems.keys()) {
           const draftItem = draft[itemKey];
-          if (!draftItem) return;
+          if (!draftItem) continue;
 
           draftItem.refetchOnMount = priority;
-        },
-        { action: 'invalidate-data' },
-      );
+        }
+      },
+      { action: 'invalidate-data' },
+    );
 
+    for (const [itemKey, item] of invalidatedItems) {
       invalidationWasTriggered.delete(itemKey);
       events.emit('invalidateData', { priority, itemKey });
 

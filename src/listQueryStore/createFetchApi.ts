@@ -1649,13 +1649,14 @@ export function createFetchApi<
       // Fetch only the fields that are actually stale or missing — for
       // require-fresh reads that is `staleOrMissingRequestedFields`; default
       // reads tolerate staleness and only fetch missing unvouched fields.
-      fieldsToFetch =
-        staleOrMissingRequestedFields ??
-        getFallbackMissingRequestedFields(
-          itemState,
-          Array.isArray(fields) ? fields : [],
-          partialResources.inferFields,
-        );
+      fieldsToFetch = [
+        ...(staleOrMissingRequestedFields ??
+          getFallbackMissingRequestedFields(
+            itemState,
+            Array.isArray(fields) ? fields : [],
+            partialResources.inferFields,
+          )),
+      ];
     }
 
     const result = await awaitItemFetch(itemPayload, {

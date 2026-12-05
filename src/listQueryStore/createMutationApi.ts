@@ -1056,12 +1056,17 @@ export function createMutationApi<
     if (!fetchItemFn) return;
 
     const itemsKey = getItemsKeyArray(itemId);
+    // Applied in one state update after the loop: a predicate matching a
+    // whole list would otherwise notify every subscriber once per item.
+    const invalidatedItems: { itemKey: string; payload: ItemPayload }[] = [];
+    const invalidatedItemKeys = new Set<string>();
 
     for (const { itemKey, payload } of itemsKey) {
       const item = store.state.itemQueries[itemKey];
 
       if (!item) continue;
       if (unsentCreationItemKeys.has(itemKey)) continue;
+      if (invalidatedItemKeys.has(itemKey)) continue;
 
       const effectiveLoadedFields = getInvalidationBaselineFields(itemKey);
 
@@ -1167,11 +1172,17 @@ export function createMutationApi<
         itemPendingInvalidationFields.delete(itemKey);
       }
       itemInvalidationWasTriggered.delete(itemKey);
+      invalidatedItemKeys.add(itemKey);
+      invalidatedItems.push({ itemKey, payload });
+    }
 
-      store.produceState(
-        (draft) => {
+    if (invalidatedItems.length === 0) return;
+
+    store.produceState(
+      (draft) => {
+        for (const { itemKey } of invalidatedItems) {
           const query = draft.itemQueries[itemKey];
-          if (!query) return;
+          if (!query) continue;
 
           query.refetchOnMount = priority;
 
@@ -1180,10 +1191,12 @@ export function createMutationApi<
             draft.itemLoadedFields[itemKey] = [];
             delete draft.itemFieldInvalidationFields[itemKey];
           }
-        },
-        { action: 'invalidate-item' },
-      );
+        }
+      },
+      { action: 'invalidate-item' },
+    );
 
+    for (const { itemKey, payload } of invalidatedItems) {
       emitInvalidateItem({ priority, itemKey });
 
       if (onInvalidateItem) {

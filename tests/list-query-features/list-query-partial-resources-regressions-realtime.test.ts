@@ -156,6 +156,35 @@ describe('partial resources: realtime invalidations keep the scheduler throttle'
     expect(env.serverTable.getRequestHistory('list').length).toBe(2);
   });
 
+  test('a realtime invalidation of a whole list notifies store subscribers once for all its items', async () => {
+    const env = createRealtimeEnv();
+    await primeMountedListQuery(env);
+
+    // Every mounted hook re-runs its selectors over all of its items on each
+    // store notification, so a notification per invalidated item makes a
+    // realtime event on a large list quadratic.
+    const notifications: unknown[] = [];
+    const unsubscribe = env.store.subscribe(({ action }) => {
+      notifications.push(action);
+    });
+
+    await advanceTime(100);
+    invalidateAllAsRealtimeUpdate(env);
+    unsubscribe();
+
+    // One notification for the query, one from the mounted hook handling the
+    // query invalidation, and one for all 5 items together.
+    expect(notifications).toMatchInlineSnapshot(`
+      - 'invalidate-query'
+      - type: 'produceState'
+      - 'invalidate-item'
+    `);
+
+    // The single refetch is still scheduled behind the realtime throttle.
+    await flushAllTimers();
+    expect(env.serverTable.getRequestHistory('list').length).toBe(2);
+  });
+
   test('a genuinely missing requested field still fetches immediately instead of waiting for a throttle', async () => {
     const env = createRealtimeEnv();
     await primeMountedListQuery(env);

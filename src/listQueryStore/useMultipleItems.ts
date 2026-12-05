@@ -41,6 +41,7 @@ import {
 } from '../utils/storeShared';
 import {
   excludeLoadedFields,
+  noFields,
   fallbackItemHasRequestedFields,
   getGenuinelyMissingRequestedFields,
   getPendingInvalidationPriorityOfFields,
@@ -242,7 +243,7 @@ export function useMultipleItems<
     [offlineEntitiesByKey, offlineOverlays],
   );
   const getUnresolvedPendingInvalidationFields = useCallback(
-    (itemKey: string, state?: State): string[] => {
+    (itemKey: string, state?: State): readonly string[] => {
       const itemFieldInvalidationFields = state
         ? state.itemFieldInvalidationFields
         : store.state.itemFieldInvalidationFields;
@@ -251,13 +252,17 @@ export function useMultipleItems<
         return stateInvalidationFields;
       }
 
+      // The selectors call this for every item on each store change, and
+      // most items have no pending invalidation.
+      const pendingFields = itemPendingInvalidationFields.get(itemKey);
+      if (!pendingFields) return noFields;
+
       const itemLoadedFields = state
         ? state.itemLoadedFields
         : store.state.itemLoadedFields;
-      const pendingFields = itemPendingInvalidationFields.get(itemKey);
       return excludeLoadedFields(
         itemLoadedFields[itemKey],
-        pendingFields && Array.from(pendingFields.keys()),
+        Array.from(pendingFields.keys()),
       );
     },
     [itemPendingInvalidationFields, store],
@@ -479,7 +484,7 @@ export function useMultipleItems<
               );
 
               if (pendingRequestedFields.length > 0) {
-                loadingFields = pendingRequestedFields;
+                loadingFields = [...pendingRequestedFields];
               }
             } else if (fields === '*') {
               if (
@@ -591,8 +596,8 @@ export function useMultipleItems<
                 partialResources.inferFields,
                 itemsPendingFullInvalidation,
                 getUnresolvedPendingInvalidationFields(itemKey, state),
-              ).sort()
-            : [];
+              )
+            : noFields;
         const needsFullFetch =
           partialResources && fields === '*'
             ? !snapshotIsFullyLoaded(
@@ -607,7 +612,11 @@ export function useMultipleItems<
         return {
           status: itemQuery?.status ?? null,
           refetchOnMount: itemQuery?.refetchOnMount ?? null,
-          missingRequestedFieldsKey: JSON.stringify(missingRequestedFields),
+          missingRequestedFieldsKey: JSON.stringify(
+            missingRequestedFields.length > 0
+              ? [...missingRequestedFields].sort()
+              : missingRequestedFields,
+          ),
           needsFullFetch,
         };
       });
@@ -1198,7 +1207,7 @@ export function useMultipleItems<
               fieldsToFetch =
                 missingFullItem || hasStaleFullInvalidation
                   ? '*'
-                  : unresolvedPendingInvalidationFields;
+                  : [...unresolvedPendingInvalidationFields];
 
               // Genuinely missing data — or stale data with no tracked
               // invalidation priority — must fetch immediately; only lift low

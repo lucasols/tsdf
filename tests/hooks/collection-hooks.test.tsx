@@ -16,7 +16,12 @@ import {
   getDefaultLowPriorityThrottleMs,
   TEST_INITIAL_TIME,
 } from '../mocks/testEnvUtils';
-import { advanceTime, flushAllTimers, pick } from '../utils/genericTestUtils';
+import {
+  advanceTime,
+  flushAllTimers,
+  pick,
+  range,
+} from '../utils/genericTestUtils';
 
 beforeAll(() => {
   vi.useFakeTimers();
@@ -1178,6 +1183,41 @@ test('RTU update works', async () => {
   );
 
   expect(fetchHistory.length).toBeGreaterThanOrEqual(2);
+});
+
+test('a realtime invalidation of many items notifies store subscribers once', () => {
+  const env = createCollectionStoreTestEnv<Todo>(
+    Object.fromEntries(range(1, 20).map((id) => [String(id), defaultTodo])),
+    { testScenario: 'loaded', usesRealTimeUpdates: true },
+  );
+
+  // Every mounted hook re-runs its selectors on each store notification, so
+  // a notification per invalidated item makes a realtime event over many
+  // items quadratic.
+  const notifications: unknown[] = [];
+  const unsubscribe = env.store.subscribe(({ action }) => {
+    notifications.push(action);
+  });
+
+  // A server change announced for the whole list invalidates every cached
+  // item at once.
+  act(() => {
+    env.serverTable.setItem(
+      '1',
+      { title: 'changed', completed: true },
+      { triggerRTUEvent: 'for_all_items' },
+    );
+  });
+  unsubscribe();
+
+  expect(notifications).toMatchInlineSnapshot(`['invalidate-data']`);
+
+  // Every item is still marked for a realtime refetch.
+  expect(
+    Object.values(env.store.state).filter(
+      (item) => item?.refetchOnMount === 'realtimeUpdate',
+    ).length,
+  ).toBe(20);
 });
 
 test('an item that never loaded fetches immediately on remount after a realtime invalidation', async () => {

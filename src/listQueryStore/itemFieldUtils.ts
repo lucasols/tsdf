@@ -4,6 +4,9 @@ import { higherFetchType } from '../utils/storeShared';
 import type { ValidStoreState } from '../utils/storeShared';
 import type { ItemLoadedFields, PartialResourcesConfig } from './types';
 
+/** Shared empty field list, returned instead of a new array on hot paths. */
+export const noFields: readonly string[] = [];
+
 export function hasFullyLoadedFields(
   loadedFields: ItemLoadedFields | undefined,
 ): boolean {
@@ -65,7 +68,7 @@ export function getStaleOrMissingRequestedFields<
   inferFields: (item: ItemState) => ItemLoadedFields,
   itemsPendingFullInvalidation: Map<string, FetchType>,
   pendingInvalidationFields: readonly string[],
-): string[] {
+): readonly string[] {
   // Requested fields awaiting an invalidation re-fetch are stale even when
   // they are tracked as loaded — e.g. per-field invalidations on a fully
   // loaded ('*') item keep `loadedFields === '*'` while the stale fields live
@@ -75,9 +78,9 @@ export function getStaleOrMissingRequestedFields<
       ? requestedFields.filter((field) =>
           pendingInvalidationFields.includes(field),
         )
-      : [];
+      : noFields;
 
-  const missingLoadedFields = excludeLoadedFields(
+  const missingLoadedFields = getMissingLoadedFields(
     loadedFields,
     requestedFields,
   );
@@ -139,21 +142,18 @@ export function getFallbackMissingRequestedFields<
     | undefined,
   requestedFields: readonly string[],
   inferFields: (item: ItemState) => ItemLoadedFields,
-): string[] {
-  const loadedFields = fallbackItemState?.loadedFields;
-
-  if (loadedFields === '*') return [];
-
-  const missingLoadedFields = requestedFields.filter(
-    (field) => !(loadedFields?.includes(field) ?? false),
+): readonly string[] {
+  const missingLoadedFields = getMissingLoadedFields(
+    fallbackItemState?.loadedFields,
+    requestedFields,
   );
-  if (missingLoadedFields.length === 0) return [];
+  if (missingLoadedFields.length === 0) return noFields;
 
   const item = fallbackItemState?.item;
   if (!item) return missingLoadedFields;
 
   const inferredFields = inferFields(item);
-  if (inferredFields === '*') return [];
+  if (inferredFields === '*') return noFields;
 
   return missingLoadedFields.filter((field) => !inferredFields.includes(field));
 }
@@ -183,17 +183,19 @@ export function getGenuinelyMissingRequestedFields<
   inferFields: (item: ItemState) => ItemLoadedFields,
   itemsPendingFullInvalidation: Map<string, FetchType>,
   unresolvedPendingInvalidationFields: readonly string[],
-): string[] {
+): readonly string[] {
+  // Checked first: after a full invalidation every item of a query is in
+  // this state, and it needs no field comparison.
+  if (itemsPendingFullInvalidation.has(itemKey) && fallbackItemState?.item) {
+    return noFields;
+  }
+
   const fallbackMissingFields = getFallbackMissingRequestedFields(
     fallbackItemState,
     requestedFields,
     inferFields,
   );
   if (fallbackMissingFields.length === 0) return fallbackMissingFields;
-
-  if (itemsPendingFullInvalidation.has(itemKey) && fallbackItemState?.item) {
-    return [];
-  }
 
   if (unresolvedPendingInvalidationFields.length === 0) {
     return fallbackMissingFields;
@@ -272,6 +274,39 @@ export function excludeLoadedFields(
   if (!loadedFields || loadedFields.length === 0) return [...requestedFields];
 
   return requestedFields.filter((field) => !loadedFields.includes(field));
+}
+
+const missingLoadedFieldsCache = new WeakMap<
+  readonly string[],
+  { requestedFields: readonly string[]; missingFields: readonly string[] }
+>();
+
+/**
+ * Like {@link excludeLoadedFields}, but cached by the `loadedFields` array.
+ * Hooks compare every item's loaded fields with their requested fields on each
+ * store change, while an item's `loadedFields` array is replaced, never
+ * mutated, when its fields change. A hit needs the same `requestedFields`
+ * array.
+ */
+function getMissingLoadedFields(
+  loadedFields: ItemLoadedFields | undefined,
+  requestedFields: readonly string[],
+): readonly string[] {
+  if (requestedFields.length === 0 || loadedFields === '*') return noFields;
+  if (!loadedFields || loadedFields.length === 0) return requestedFields;
+
+  const cached = missingLoadedFieldsCache.get(loadedFields);
+  if (cached?.requestedFields === requestedFields) return cached.missingFields;
+
+  const missingFields = requestedFields.filter(
+    (field) => !loadedFields.includes(field),
+  );
+  const result = missingFields.length === 0 ? noFields : missingFields;
+  missingLoadedFieldsCache.set(loadedFields, {
+    requestedFields,
+    missingFields: result,
+  });
+  return result;
 }
 
 /**
