@@ -619,9 +619,11 @@ export function setupListQueryPersistence<
     const serializedValue = serializeJsonForStorage(args.value.items);
     const customMetadata = mergeManagedAsyncStorageCustomMetadata(
       args.currentCustomMetadata,
+      // `h` and `m` are set even when false, like the saved metadata, so a
+      // flag the save clears doesn't count toward the size
       {
-        ...(args.value.hasMore ? { h: true as const } : {}),
-        ...(args.value.missingItems ? { m: true as const } : {}),
+        h: args.value.hasMore ? true : undefined,
+        m: args.value.missingItems ? true : undefined,
         p: args.value.payload,
       },
       args.protectedKeysSnapshotSet,
@@ -3625,6 +3627,7 @@ export function setupListQueryPersistence<
               itemKey,
               lastAccessAt: Date.now(),
               nextCustomMetadata: {
+                f: loadedFields,
                 p: itemQuery.payload,
                 ...(getItemDerivedGroup
                   ? { g: getItemDerivedGroup(item, itemQuery.payload) }

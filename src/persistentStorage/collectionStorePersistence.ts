@@ -1216,7 +1216,9 @@ export function setupCollectionPersistence<
    * every stored entry. The listing only serves to expire entries past the max
    * age and to evict entries over the byte budget, so it is skipped while no
    * entry can have reached the max age since the last listing and the known
-   * sizes of the entries kept fit the budget.
+   * sizes of the entries kept fit the budget. Only the entries this tab knows
+   * are counted: entries other tabs write meanwhile are budgeted by the next
+   * listing or by the startup cleanup, as list query saves already did.
    */
   function canSkipMetadataListing(
     previousPersistedKeys: ReadonlySet<string>,
