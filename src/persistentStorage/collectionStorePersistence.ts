@@ -45,6 +45,7 @@ import {
 import {
   createShouldIgnoreItemPredicate,
   createTimedKeySet,
+  getSizesWhenAllFitByteBudget,
   keepEntriesWithinByteBudget,
   keepEntriesWithinByteBudgetDuringIdle,
   removeAsyncMaintenanceEntriesIfUnchanged,
@@ -318,6 +319,13 @@ export function setupCollectionPersistence<
   const restoredItemKeys = new Set<string>();
   const syncHydrationMissCache = createTimedKeySet();
   let knownPersistedKeys: Set<string> | null = null;
+  // The oldest last access among the entries the last save's metadata listing
+  // kept, in the session it listed. Entries only get newer after it (writes
+  // and touches), so none can reach the max age before this one does.
+  let oldestListedLastAccess: {
+    lastAccessAt: number;
+    sessionKey: string;
+  } | null = null;
   let maintenanceManifestKey: string | null = null;
 
   function isOfflineNetworkActive(): boolean {
@@ -1203,6 +1211,49 @@ export function setupCollectionPersistence<
     );
   }
 
+  /**
+   * Whether an async save can skip listing the stored metadata, which reads
+   * every stored entry. The listing only serves to expire entries past the max
+   * age and to evict entries over the byte budget, so it is skipped while no
+   * entry can have reached the max age since the last listing and the known
+   * sizes of the entries kept fit the budget. Only the entries this tab knows
+   * are counted: entries other tabs write meanwhile are budgeted by the next
+   * listing or by the startup cleanup, as list query saves already did.
+   */
+  function canSkipMetadataListing(
+    previousPersistedKeys: ReadonlySet<string>,
+    hasListedMetadata: boolean,
+    pendingRemoves: ReadonlySet<string>,
+    pendingUpserts: ReadonlyMap<string, { sizeBytes: number }>,
+  ): boolean {
+    if (hasListedMetadata) return false;
+
+    const sessionKey = config.getSessionKey();
+    if (
+      sessionKey === false ||
+      oldestListedLastAccess?.sessionKey !== sessionKey ||
+      Date.now() - oldestListedLastAccess.lastAccessAt >
+        ASYNC_STORAGE_MAX_AGE_MS
+    ) {
+      return false;
+    }
+
+    const keptKeys = new Set(pendingUpserts.keys());
+    for (const itemKey of previousPersistedKeys) {
+      if (!pendingRemoves.has(itemKey)) keptKeys.add(itemKey);
+    }
+
+    return (
+      getSizesWhenAllFitByteBudget(
+        keptKeys,
+        (itemKey) =>
+          pendingUpserts.get(itemKey)?.sizeBytes ??
+          persistedSizeBytesByKey.get(itemKey),
+        maxBytes,
+      ) !== null
+    );
+  }
+
   async function flushPersistedState(): Promise<void> {
     if (!storeRef) return;
     // Without a session (or while persistence is disabled) nothing is written,
@@ -1336,10 +1387,17 @@ export function setupCollectionPersistence<
       }
 
       let optimizedOverflow = false;
+      let nextOldestListedLastAccess: typeof oldestListedLastAccess = null;
       if (
         localStorageAdapter === null &&
         !hasIgnoreItemFilter &&
-        previousPersistedKeys !== null
+        previousPersistedKeys !== null &&
+        !canSkipMetadataListing(
+          previousPersistedKeys,
+          previousOverflowMetadataEntries !== null,
+          pendingRemoves,
+          pendingUpserts,
+        )
       ) {
         const sessionKey = config.getSessionKey();
         if (sessionKey !== false) {
@@ -1450,6 +1508,19 @@ export function setupCollectionPersistence<
             keptKeys,
             unprotectedBytes,
           );
+          let oldestKeptLastAccessAt = commitTimestamp;
+          for (const entry of remainingCandidates) {
+            if (keptKeys.has(entry.itemKey)) {
+              oldestKeptLastAccessAt = Math.min(
+                oldestKeptLastAccessAt,
+                entry.lastAccessAt,
+              );
+            }
+          }
+          nextOldestListedLastAccess = {
+            lastAccessAt: oldestKeptLastAccessAt,
+            sessionKey,
+          };
           if (keptKeys.size !== remainingCandidates.length) {
             for (const { itemKey } of remainingCandidates) {
               if (keptKeys.has(itemKey)) continue;
@@ -1478,6 +1549,9 @@ export function setupCollectionPersistence<
           key,
         })),
       });
+      if (nextOldestListedLastAccess !== null) {
+        oldestListedLastAccess = nextOldestListedLastAccess;
+      }
 
       for (const itemKey of pendingRemoves) {
         forgetPersistedItem(itemKey);
@@ -1580,6 +1654,7 @@ export function setupCollectionPersistence<
     restoredItemKeys.clear();
     syncHydrationMissCache.clearAll();
     knownPersistedKeys = null;
+    oldestListedLastAccess = null;
     persistedSizeBytesByKey.clear();
     suppressedPersistedStateFlushes = 0;
     clearSaveTimer();
@@ -1606,6 +1681,7 @@ export function setupCollectionPersistence<
   async function clear(): Promise<void> {
     clearSaveTimer();
     knownPersistedKeys = null;
+    oldestListedLastAccess = null;
     suppressedPersistedStateFlushes = 0;
     persistedSnapshotByKey.clear();
     persistedSizeBytesByKey.clear();

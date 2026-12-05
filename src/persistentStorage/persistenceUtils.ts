@@ -158,6 +158,29 @@ export async function removeAsyncMaintenanceEntriesIfUnchanged<
   return { completed: true, hasStaleEntries };
 }
 
+/**
+ * Sizes of the entries a flush keeps when all of them are known and fit the
+ * byte budget, so the budget keeps every entry. The flush then doesn't list
+ * the stored metadata to choose what to evict, which reads every stored
+ * entry.
+ */
+export function getSizesWhenAllFitByteBudget(
+  keys: Iterable<string>,
+  getSizeBytes: (key: string) => number | undefined,
+  maxBytes: number,
+): Map<string, number> | null {
+  const sizes = new Map<string, number>();
+  let totalBytes = 0;
+  for (const key of keys) {
+    const sizeBytes = getSizeBytes(key);
+    if (sizeBytes === undefined) return null;
+    totalBytes += sizeBytes;
+    if (totalBytes > maxBytes) return null;
+    sizes.set(key, sizeBytes);
+  }
+  return sizes;
+}
+
 export type ByteBudgetResult = {
   keptKeys: Set<string>;
   unprotectedBytes: number;

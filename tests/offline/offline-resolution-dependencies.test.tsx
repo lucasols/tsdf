@@ -708,7 +708,7 @@ test('retrying a retry-exhausted parent replays nested descendants by default', 
     "
     time  | query-items                                    |
     0     | Ada, Grace                                     | [query-items] ui-initialized
-    3.01s | Ada, Grace, Parent offline                     | [query-items] ui-changed
+    1.01s | Ada, Grace, Parent offline                     | [query-items] ui-changed
     .     | Ada, Grace, Parent offline                     | offline:createUser queued
     .     | Ada, Grace, Parent offline, Child offline      | [query-items] ui-changed
     .     | Ada, Grace, Parent offline, Child offline      | offline:createChildUser queued
@@ -720,20 +720,20 @@ test('retrying a retry-exhausted parent replays nested descendants by default', 
     .     | Ada, Grace, Parent offline, Child blocked edit | offline:createUser resolution-required
     .     | Ada, Grace, Parent offline, Child blocked edit | offline:patchUserName resolution-required
     .     | Ada, Grace                                     | [query-items] ui-changed
-    3.02s | Ada, Grace                                     | 🔴 >list-fetch-started
-    3.82s | Ada, Grace                                     | 🔴 <list-fetch-finished (value: {"count":2})
-    4.82s | Ada, Grace                                     | -- retry parent — should cascade: parent create → child create → child edit, all with remapped ids
+    1.02s | Ada, Grace                                     | 🔴 >list-fetch-started
+    1.82s | Ada, Grace                                     | 🔴 <list-fetch-finished (value: {"count":2})
+    2.82s | Ada, Grace                                     | -- retry parent — should cascade: parent create → child create → child edit, all with remapped ids
     .     | Ada, Grace                                     | offline:createUser replay-started
-    6.02s | Ada, Grace                                     | [users||3] server-data-changed (value: {"id":3,"name":"Parent offline"})
+    4.02s | Ada, Grace                                     | [users||3] server-data-changed (value: {"id":3,"name":"Parent offline"})
     .     | Ada, Grace                                     | offline:createUser replay-finished
     .     | Ada, Grace                                     | offline:createChildUser replay-started
-    7.22s | Ada, Grace                                     | [users||4] server-data-changed (value: {"id":4,"name":"Child offline","parentId":"users||3"})
+    5.22s | Ada, Grace                                     | [users||4] server-data-changed (value: {"id":4,"name":"Child offline","parentId":"users||3"})
     .     | Ada, Grace                                     | offline:createChildUser replay-finished
     .     | Ada, Grace                                     | offline:patchUserName replay-started
-    8.42s | Ada, Grace                                     | [users||4] server-data-changed (value: {"name":"Child blocked edit"})
+    6.42s | Ada, Grace                                     | [users||4] server-data-changed (value: {"name":"Child blocked edit"})
     .     | Ada, Grace                                     | offline:patchUserName replay-finished
-    8.43s | Ada, Grace                                     | 🟠 >list-fetch-started
-    9.23s | Ada, Grace                                     | 🟠 <list-fetch-finished (value: {"count":4})
+    6.43s | Ada, Grace                                     | 🟠 >list-fetch-started
+    7.23s | Ada, Grace                                     | 🟠 <list-fetch-finished (value: {"count":4})
     .     | Ada, Grace, Parent offline, Child blocked edit | [query-items] ui-changed
     "
   `);
@@ -962,28 +962,28 @@ test('blocked children unblock after the parent succeeds, remaps, and exposes re
     "
     time   | query-items                    |
     0      | Ada, Grace                     | [query-items] ui-initialized
-    3.01s  | Ada, Grace, Linus offline      | [query-items] ui-changed
+    1.01s  | Ada, Grace, Linus offline      | [query-items] ui-changed
     .      | Ada, Grace, Linus offline      | offline:createUser queued
     .      | Ada, Grace, Linus blocked edit | [query-items] ui-changed
     .      | Ada, Grace, Linus blocked edit | offline:patchUserName queued
     .      | Ada, Grace, Linus blocked edit | -- go online — parent create fails 3 times, both operations become manual resolutions
     .      | Ada, Grace, Linus blocked edit | offline:createUser replay-started
-    8.01s  | Ada, Grace, Linus blocked edit | offline:createUser replay-started
-    13.01s | Ada, Grace, Linus blocked edit | offline:createUser replay-started
+    6.01s  | Ada, Grace, Linus blocked edit | offline:createUser replay-started
+    11.01s | Ada, Grace, Linus blocked edit | offline:createUser replay-started
     .      | Ada, Grace, Linus blocked edit | offline:createUser resolution-required
     .      | Ada, Grace, Linus blocked edit | offline:patchUserName resolution-required
     .      | Ada, Grace                     | [query-items] ui-changed
-    13.02s | Ada, Grace                     | 🔴 >list-fetch-started
-    13.82s | Ada, Grace                     | 🔴 <list-fetch-finished (value: {"count":2})
-    14.82s | Ada, Grace                     | -- retry parent — child edit input should be remapped from temp:Linus offline → users||3
+    11.02s | Ada, Grace                     | 🔴 >list-fetch-started
+    11.82s | Ada, Grace                     | 🔴 <list-fetch-finished (value: {"count":2})
+    12.82s | Ada, Grace                     | -- retry parent — child edit input should be remapped from temp:Linus offline → users||3
     .      | Ada, Grace                     | offline:createUser replay-started
-    16.02s | Ada, Grace                     | [users||3] server-data-changed (value: {"id":3,"name":"Linus offline"})
+    14.02s | Ada, Grace                     | [users||3] server-data-changed (value: {"id":3,"name":"Linus offline"})
     .      | Ada, Grace                     | offline:createUser replay-finished
     .      | Ada, Grace                     | offline:patchUserName replay-started
-    17.22s | Ada, Grace                     | [users||3] server-data-changed (value: {"name":"Linus blocked edit"})
+    15.22s | Ada, Grace                     | [users||3] server-data-changed (value: {"name":"Linus blocked edit"})
     .      | Ada, Grace                     | offline:patchUserName replay-finished
-    17.23s | Ada, Grace                     | 🟠 >list-fetch-started
-    18.03s | Ada, Grace                     | 🟠 <list-fetch-finished (value: {"count":3})
+    15.23s | Ada, Grace                     | 🟠 >list-fetch-started
+    16.03s | Ada, Grace                     | 🟠 <list-fetch-finished (value: {"count":3})
     .      | Ada, Grace, Linus blocked edit | [query-items] ui-changed
     "
   `);
@@ -1246,33 +1246,33 @@ test('retry scope self keeps descendants as manual resolutions after the parent 
     "
     time   | query-items                    |
     0      | Ada, Grace                     | [query-items] ui-initialized
-    3.01s  | Ada, Grace, Linus offline      | [query-items] ui-changed
+    1.01s  | Ada, Grace, Linus offline      | [query-items] ui-changed
     .      | Ada, Grace, Linus offline      | offline:createUser queued
     .      | Ada, Grace, Linus blocked edit | [query-items] ui-changed
     .      | Ada, Grace, Linus blocked edit | offline:patchUserName queued
     .      | Ada, Grace, Linus blocked edit | -- go online — parent create fails 3 times, both operations become manual resolutions
     .      | Ada, Grace, Linus blocked edit | offline:createUser replay-started
-    8.01s  | Ada, Grace, Linus blocked edit | offline:createUser replay-started
-    13.01s | Ada, Grace, Linus blocked edit | offline:createUser replay-started
+    6.01s  | Ada, Grace, Linus blocked edit | offline:createUser replay-started
+    11.01s | Ada, Grace, Linus blocked edit | offline:createUser replay-started
     .      | Ada, Grace, Linus blocked edit | offline:createUser resolution-required
     .      | Ada, Grace, Linus blocked edit | offline:patchUserName resolution-required
     .      | Ada, Grace                     | [query-items] ui-changed
-    13.02s | Ada, Grace                     | 🔴 >list-fetch-started
-    13.82s | Ada, Grace                     | 🔴 <list-fetch-finished (value: {"count":2})
-    14.82s | Ada, Grace                     | -- retry parent with scope=self — child should be remapped but NOT auto-replayed
+    11.02s | Ada, Grace                     | 🔴 >list-fetch-started
+    11.82s | Ada, Grace                     | 🔴 <list-fetch-finished (value: {"count":2})
+    12.82s | Ada, Grace                     | -- retry parent with scope=self — child should be remapped but NOT auto-replayed
     .      | Ada, Grace                     | offline:createUser replay-started
-    16.02s | Ada, Grace                     | [users||3] server-data-changed (value: {"id":3,"name":"Linus offline"})
+    14.02s | Ada, Grace                     | [users||3] server-data-changed (value: {"id":3,"name":"Linus offline"})
     .      | Ada, Grace                     | offline:createUser replay-finished
-    16.03s | Ada, Grace                     | 🟠 >list-fetch-started
-    16.83s | Ada, Grace                     | 🟠 <list-fetch-finished (value: {"count":3})
+    14.03s | Ada, Grace                     | 🟠 >list-fetch-started
+    14.83s | Ada, Grace                     | 🟠 <list-fetch-finished (value: {"count":3})
     .      | Ada, Grace, Linus offline      | [query-items] ui-changed
-    17.83s | Ada, Grace, Linus offline      | -- retry remapped child — should patch users||3 directly
+    15.83s | Ada, Grace, Linus offline      | -- retry remapped child — should patch users||3 directly
     .      | Ada, Grace, Linus offline      | offline:patchUserName replay-started
-    19.03s | Ada, Grace, Linus offline      | [users||3] server-data-changed (value: {"name":"Linus blocked edit"})
+    17.03s | Ada, Grace, Linus offline      | [users||3] server-data-changed (value: {"name":"Linus blocked edit"})
     .      | Ada, Grace, Linus offline      | offline:patchUserName replay-finished
     .      | Ada, Grace, Linus blocked edit | [query-items] ui-changed
-    19.04s | Ada, Grace, Linus blocked edit | 🟡 >list-fetch-started
-    19.84s | Ada, Grace, Linus blocked edit | 🟡 <list-fetch-finished (value: {"count":3})
+    17.04s | Ada, Grace, Linus blocked edit | 🟡 >list-fetch-started
+    17.84s | Ada, Grace, Linus blocked edit | 🟡 <list-fetch-finished (value: {"count":3})
     "
   `);
 
@@ -1711,7 +1711,7 @@ test('manager-level actions report blocked resolutions and cascade a parent disc
     "
     time  | query-items                    |
     0     | Ada, Grace                     | ui-initialized
-    3.01s | Ada, Grace, Linus offline      | ui-changed
+    1.01s | Ada, Grace, Linus offline      | ui-changed
     .     | Ada, Grace, Linus offline      | offline:createUser queued
     .     | Ada, Grace, Linus blocked edit | ui-changed
     .     | Ada, Grace, Linus blocked edit | offline:patchUserName queued
@@ -1720,8 +1720,8 @@ test('manager-level actions report blocked resolutions and cascade a parent disc
     .     | Ada, Grace, Linus blocked edit | offline:createUser resolution-required
     .     | Ada, Grace, Linus blocked edit | offline:patchUserName resolution-required
     .     | Ada, Grace                     | ui-changed
-    3.02s | Ada, Grace                     | 🔴 >list-fetch-started
-    3.82s | Ada, Grace                     | 🔴 <list-fetch-finished (value: {"count":2})
+    1.02s | Ada, Grace                     | 🔴 >list-fetch-started
+    1.82s | Ada, Grace                     | 🔴 <list-fetch-finished (value: {"count":2})
     "
   `);
 

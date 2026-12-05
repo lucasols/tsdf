@@ -672,7 +672,7 @@ describe('list-query replay', () => {
       "
       time  | batch-query-items                      |
       0     | Ada, Grace                             | [batch-query-items] ui-initialized
-      3.01s | Ada, Grace                             | -- queue one batch temp create while offline
+      1.01s | Ada, Grace                             | -- queue one batch temp create while offline
       .     | Ada, Grace, Ada offline, Linus offline | [batch-query-items] ui-changed
       .     | Ada, Grace, Ada offline, Linus offline | offline:createUsers queued
       .     | Ada, Grace, Ada offline, Linus offline | -- edit both temp rows before reconnecting
@@ -682,18 +682,18 @@ describe('list-query replay', () => {
       .     | Ada, Grace, Ada rebound, Linus rebound | offline:patchUserName queued
       .     | Ada, Grace, Ada rebound, Linus rebound | -- go back online and replay the batch create plus both edits
       .     | Ada, Grace, Ada rebound, Linus rebound | offline:createUsers replay-started
-      4.21s | Ada, Grace, Ada rebound, Linus rebound | [users||3] server-data-changed (value: {"id":3,"name":"Ada offline"})
-      5.41s | Ada, Grace, Ada rebound, Linus rebound | [users||4] server-data-changed (value: {"id":4,"name":"Linus offline"})
+      2.21s | Ada, Grace, Ada rebound, Linus rebound | [users||3] server-data-changed (value: {"id":3,"name":"Ada offline"})
+      3.41s | Ada, Grace, Ada rebound, Linus rebound | [users||4] server-data-changed (value: {"id":4,"name":"Linus offline"})
       .     | Ada, Grace, Ada rebound, Linus rebound | offline:createUsers replay-finished
       .     | Ada, Grace, Ada rebound, Linus rebound | [batch-query-items, batch-query-items, batch-query-items, batch-query-items] ui-changed
       .     | Ada, Grace, Ada rebound, Linus rebound | offline:patchUserName replay-started
-      6.61s | Ada, Grace, Ada rebound, Linus rebound | [users||3] server-data-changed (value: {"name":"Ada rebound"})
+      4.61s | Ada, Grace, Ada rebound, Linus rebound | [users||3] server-data-changed (value: {"name":"Ada rebound"})
       .     | Ada, Grace, Ada rebound, Linus rebound | offline:patchUserName replay-finished
       .     | Ada, Grace, Ada rebound, Linus rebound | offline:patchUserName replay-started
-      7.81s | Ada, Grace, Ada rebound, Linus rebound | [users||4] server-data-changed (value: {"name":"Linus rebound"})
+      5.81s | Ada, Grace, Ada rebound, Linus rebound | [users||4] server-data-changed (value: {"name":"Linus rebound"})
       .     | Ada, Grace, Ada rebound, Linus rebound | offline:patchUserName replay-finished
-      7.82s | Ada, Grace, Ada rebound, Linus rebound | 🔴 >list-fetch-started
-      8.62s | Ada, Grace, Ada rebound, Linus rebound | 🔴 <list-fetch-finished (value: {"count":4})
+      5.82s | Ada, Grace, Ada rebound, Linus rebound | 🔴 >list-fetch-started
+      6.62s | Ada, Grace, Ada rebound, Linus rebound | 🔴 <list-fetch-finished (value: {"count":4})
       "
     `);
 
@@ -926,7 +926,7 @@ describe('list-query replay', () => {
       "
       time  | query-items               | query-status |
       0     | Ada, Grace                | success      | [query-status, query-items] ui-initialized
-      3.01s | Ada, Grace                | success      | -- queue the temp create that starts the offline lifecycle
+      1.01s | Ada, Grace                | success      | -- queue the temp create that starts the offline lifecycle
       .     | Ada, Grace, Linus offline | success      | [query-items] ui-changed
       .     | Ada, Grace, Linus offline | success      | offline:createUser queued
       .     | Ada, Grace, Linus offline | success      | -- queue an edit for the same temp row
@@ -935,8 +935,8 @@ describe('list-query replay', () => {
       .     | Ada, Grace, Linus edited  | success      | -- delete the temp row so the full lifecycle gets cancelled
       .     | Ada, Grace                | success      | [query-items] ui-changed
       .     | Ada, Grace                | success      | offline:deleteUser queued
-      3.02s | Ada, Grace                | success      | 🔴 >list-fetch-started
-      3.82s | Ada, Grace                | success      | 🔴 <list-fetch-finished (value: {"count":2})
+      1.02s | Ada, Grace                | success      | 🔴 >list-fetch-started
+      1.82s | Ada, Grace                | success      | 🔴 <list-fetch-finished (value: {"count":2})
       .     | Ada, Grace                | success      | -- go back online after the temp lifecycle was already cancelled
       "
     `);
@@ -1055,7 +1055,7 @@ describe('list-query replay', () => {
         blockedResolutionCount: 0
         childResolutionCount: 0
         childResolutionIds: []
-        createdAt: 1735689603010
+        createdAt: 1735689601010
         entityKey: '"temp:Linus offline'
         entityKind: 'item'
         id: 'offline-replay-temp-list-query-session:list-query-1:"temp:Linus offline'
@@ -1067,7 +1067,7 @@ describe('list-query replay', () => {
         storeType: 'listQuery'
         syncState: 'pending'
         tempId: 'temp:Linus offline'
-        updatedAt: 1735689603010
+        updatedAt: 1735689601010
     `);
 
     // Go online and replay — the item should remain visible under its
@@ -1105,16 +1105,16 @@ describe('list-query replay', () => {
       "
       time  | query-items               | query-status |
       0     | Ada, Grace                | success      | [query-status, query-items] ui-initialized
-      3.01s | Ada, Grace                | success      | -- queue a temp create while offline
+      1.01s | Ada, Grace                | success      | -- queue a temp create while offline
       .     | Ada, Grace, Linus offline | success      | [query-items] ui-changed
       .     | Ada, Grace, Linus offline | success      | offline:createUser queued
       .     | Ada, Grace, Linus offline | success      | -- go online and replay the temp create
       .     | Ada, Grace, Linus offline | success      | offline:createUser replay-started
-      4.21s | Ada, Grace, Linus offline | success      | [users||3] server-data-changed (value: {"id":3,"name":"Linus offline"})
+      2.21s | Ada, Grace, Linus offline | success      | [users||3] server-data-changed (value: {"id":3,"name":"Linus offline"})
       .     | Ada, Grace, Linus offline | success      | offline:createUser replay-finished
       .     | Ada, Grace, Linus offline | success      | [query-items, query-items] ui-changed
-      4.22s | Ada, Grace, Linus offline | success      | 🔴 >list-fetch-started
-      5.02s | Ada, Grace, Linus offline | success      | 🔴 <list-fetch-finished (value: {"count":3})
+      2.22s | Ada, Grace, Linus offline | success      | 🔴 >list-fetch-started
+      3.02s | Ada, Grace, Linus offline | success      | 🔴 <list-fetch-finished (value: {"count":3})
       "
     `);
 
@@ -1462,19 +1462,19 @@ describe('an edit of a row created offline that is not queued yet when the creat
       "
       time  | query-items              |
       0     | Ada, Grace               | [query-items] ui-initialized
-      3.01s | Ada, Grace               | -- create Linus offline
+      1.01s | Ada, Grace               | -- create Linus offline
       .     | Ada, Grace, Linus        | [query-items] ui-changed
       .     | Ada, Grace, Linus        | offline:createUser queued
       .     | Ada, Grace, Linus        | -- rename Linus and reconnect: Linus is saved during the debounce
       .     | Ada, Grace, Linus edited | [query-items] ui-changed
       .     | Ada, Grace, Linus edited | offline:createUser replay-started
-      4.21s | Ada, Grace, Linus edited | [users||3] server-data-changed (value: {"id":3,"name":"Linus"})
+      2.21s | Ada, Grace, Linus edited | [users||3] server-data-changed (value: {"id":3,"name":"Linus"})
       .     | Ada, Grace, Linus edited | offline:createUser replay-finished
       .     | Ada, Grace, Linus        | [query-items, query-items] ui-changed
-      5.71s | Ada, Grace, Linus        | [users||3] server-data-changed (value: {"name":"Linus edited"})
+      3.71s | Ada, Grace, Linus        | [users||3] server-data-changed (value: {"name":"Linus edited"})
       .     | Ada, Grace, Linus edited | [query-items] ui-changed
-      5.72s | Ada, Grace, Linus edited | 🔴 >list-fetch-started
-      6.52s | Ada, Grace, Linus edited | 🔴 <list-fetch-finished (value: {"count":3})
+      3.72s | Ada, Grace, Linus edited | 🔴 >list-fetch-started
+      4.52s | Ada, Grace, Linus edited | 🔴 <list-fetch-finished (value: {"count":3})
       "
     `);
 
@@ -1658,24 +1658,24 @@ describe('an edit of a row created offline that is not queued yet when the creat
       "
       time  | query-items              |
       0     | Ada, Grace               | [query-items] ui-initialized
-      3.01s | Ada, Grace               | -- create Linus offline
+      1.01s | Ada, Grace               | -- create Linus offline
       .     | Ada, Grace, Linus        | [query-items] ui-changed
       .     | Ada, Grace, Linus        | offline:createUser queued
       .     | Ada, Grace, Linus        | -- rename Linus and reconnect: Linus is saved during the debounce
       .     | Ada, Grace, Linus edited | [query-items] ui-changed
       .     | Ada, Grace, Linus edited | offline:createUser replay-started
-      4.21s | Ada, Grace, Linus edited | [users||3] server-data-changed (value: {"id":3,"name":"Linus"})
+      2.21s | Ada, Grace, Linus edited | [users||3] server-data-changed (value: {"id":3,"name":"Linus"})
       .     | Ada, Grace, Linus edited | offline:createUser replay-finished
       .     | Ada, Grace, Linus        | [query-items, query-items] ui-changed
-      4.51s | Ada, Grace, Linus        | -- the connection drops before the debounce ends
+      2.51s | Ada, Grace, Linus        | -- the connection drops before the debounce ends
       .     | Ada, Grace, Linus        | offline:patchUserName queued
-      4.81s | Ada, Grace, Linus        | -- reconnect
+      2.81s | Ada, Grace, Linus        | -- reconnect
       .     | Ada, Grace, Linus        | offline:patchUserName replay-started
-      6.01s | Ada, Grace, Linus        | [users||3] server-data-changed (value: {"name":"Linus edited"})
+      4.01s | Ada, Grace, Linus        | [users||3] server-data-changed (value: {"name":"Linus edited"})
       .     | Ada, Grace, Linus        | offline:patchUserName replay-finished
       .     | Ada, Grace, Linus edited | [query-items] ui-changed
-      6.02s | Ada, Grace, Linus edited | 🔴 >list-fetch-started
-      6.82s | Ada, Grace, Linus edited | 🔴 <list-fetch-finished (value: {"count":3})
+      4.02s | Ada, Grace, Linus edited | 🔴 >list-fetch-started
+      4.82s | Ada, Grace, Linus edited | 🔴 <list-fetch-finished (value: {"count":3})
       "
     `);
 
@@ -1767,27 +1767,27 @@ describe('an edit of a row created offline that is not queued yet when the creat
       "
       time  | query-items              |
       0     | Ada, Grace               | [query-items] ui-initialized
-      3.01s | Ada, Grace               | -- create Linus offline
+      1.01s | Ada, Grace               | -- create Linus offline
       .     | Ada, Grace, Linus        | [query-items] ui-changed
       .     | Ada, Grace, Linus        | offline:createUser queued
       .     | Ada, Grace, Linus        | -- rename Linus offline
       .     | Ada, Grace, Linus edited | [query-items] ui-changed
-      3.51s | Ada, Grace, Linus edited | -- reconnect
+      1.51s | Ada, Grace, Linus edited | -- reconnect
       .     | Ada, Grace, Linus edited | offline:createUser replay-started
-      4.71s | Ada, Grace, Linus edited | [users||3] server-data-changed (value: {"id":3,"name":"Linus"})
+      2.71s | Ada, Grace, Linus edited | [users||3] server-data-changed (value: {"id":3,"name":"Linus"})
       .     | Ada, Grace, Linus edited | offline:createUser replay-finished
       .     | Ada, Grace, Linus        | [query-items, query-items] ui-changed
-      6.01s | Ada, Grace, Linus        | -- the connection dropped while the rename was sent: its request failed
+      4.01s | Ada, Grace, Linus        | -- the connection dropped while the rename was sent: its request failed
       .     | Ada, Grace, Linus        | offline:patchUserName queued
       .     | Ada, Grace, Linus        | -- reconnect
       .     | Ada, Grace, Linus        | offline:patchUserName replay-started
-      6.02s | Ada, Grace, Linus        | 🔴 >list-fetch-started
-      6.82s | Ada, Grace, Linus        | 🔴 <list-fetch-finished (value: {"count":3})
-      7.21s | Ada, Grace, Linus        | [users||3] server-data-changed (value: {"name":"Linus edited"})
+      4.02s | Ada, Grace, Linus        | 🔴 >list-fetch-started
+      4.82s | Ada, Grace, Linus        | 🔴 <list-fetch-finished (value: {"count":3})
+      5.21s | Ada, Grace, Linus        | [users||3] server-data-changed (value: {"name":"Linus edited"})
       .     | Ada, Grace, Linus        | offline:patchUserName replay-finished
       .     | Ada, Grace, Linus edited | [query-items] ui-changed
-      7.22s | Ada, Grace, Linus edited | 🟠 >list-fetch-started
-      8.02s | Ada, Grace, Linus edited | 🟠 <list-fetch-finished (value: {"count":3})
+      5.22s | Ada, Grace, Linus edited | 🟠 >list-fetch-started
+      6.02s | Ada, Grace, Linus edited | 🟠 <list-fetch-finished (value: {"count":3})
       "
     `);
 

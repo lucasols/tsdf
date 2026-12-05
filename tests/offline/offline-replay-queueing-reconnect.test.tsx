@@ -974,14 +974,14 @@ test('lists are revalidated after replaying an offline creation that references 
     "
     time  | users      |
     0     | Ada        | [users] ui-initialized
-    3.01s | Ada        | offline:createUser queued
+    1.01s | Ada        | offline:createUser queued
     .     | Ada        | -- back online: the creation is replayed, then the list revalidated
     .     | Ada        | offline:createUser replay-started
     .     | Ada        | [users||2] >add-item-started (value: {"id":2,"name":"Grace"})
-    3.85s | Ada        | [users||2] <add-item-persisted (value: {"id":2,"name":"Grace"})
-    4.21s | Ada        | offline:createUser replay-finished
-    4.22s | Ada        | 🔴 >list-fetch-started
-    5.02s | Ada        | 🔴 <list-fetch-finished (value: {"count":2})
+    1.85s | Ada        | [users||2] <add-item-persisted (value: {"id":2,"name":"Grace"})
+    2.21s | Ada        | offline:createUser replay-finished
+    2.22s | Ada        | 🔴 >list-fetch-started
+    3.02s | Ada        | 🔴 <list-fetch-finished (value: {"count":2})
     .     | Ada, Grace | [users] ui-changed
     "
   `);
@@ -1119,7 +1119,7 @@ test('a list query change waiting for a decision is revalidated with the rest af
     "
     time  | ada        | grace                | rows                             |
     0     | Ada        | Grace                | Ada, Grace                       | [rows, ada, grace] ui-initialized
-    3.01s | Ada        | Grace                | Ada, Grace                       | -- offline: rename Ada and Grace
+    1.01s | Ada        | Grace                | Ada, Grace                       | -- offline: rename Ada and Grace
     .     | Ada edited | Grace                | Ada edited, Grace                | [rows, ada] ui-changed
     .     | Ada edited | Grace                | Ada edited, Grace                | offline:renameUser queued
     .     | Ada edited | Grace edited         | Ada edited, Grace edited         | [rows, grace] ui-changed
@@ -1128,15 +1128,15 @@ test('a list query change waiting for a decision is revalidated with the rest af
     .     | Ada edited | Grace edited         | Ada edited, Grace edited         | -- back online: Ada conflicts and is refetched, Grace is saved, then everything is revalidated
     .     | Ada edited | Grace edited         | Ada edited, Grace edited         | offline:renameUser resolution-required
     .     | Ada edited | Grace edited         | Ada edited, Grace edited         | offline:renameUser replay-started
-    3.02s | Ada edited | Grace edited         | Ada edited, Grace edited         | 🔴 [users||1] >fetch-started
-    3.82s | Ada edited | Grace edited         | Ada edited, Grace edited         | 🔴 [users||1] <fetch-finished (value: {"id":1,"name":"Ada by Bob"})
+    1.02s | Ada edited | Grace edited         | Ada edited, Grace edited         | 🔴 [users||1] >fetch-started
+    1.82s | Ada edited | Grace edited         | Ada edited, Grace edited         | 🔴 [users||1] <fetch-finished (value: {"id":1,"name":"Ada by Bob"})
     .     | Ada by Bob | Grace edited         | Ada by Bob, Grace edited         | [rows, ada] ui-changed
-    4.21s | Ada by Bob | Grace edited         | Ada by Bob, Grace edited         | [users||2] server-data-changed (value: {"name":"Grace edited (saved)"})
+    2.21s | Ada by Bob | Grace edited         | Ada by Bob, Grace edited         | [users||2] server-data-changed (value: {"name":"Grace edited (saved)"})
     .     | Ada by Bob | Grace edited         | Ada by Bob, Grace edited         | offline:renameUser replay-finished
-    4.22s | Ada by Bob | Grace edited         | Ada by Bob, Grace edited         | 🟠 >list-fetch-started
+    2.22s | Ada by Bob | Grace edited         | Ada by Bob, Grace edited         | 🟠 >list-fetch-started
     .     | Ada by Bob | Grace edited         | Ada by Bob, Grace edited         | 🟡 [users||1] >fetch-started
     .     | Ada by Bob | Grace edited         | Ada by Bob, Grace edited         | 🟢 [users||2] >fetch-started
-    5.02s | Ada by Bob | Grace edited         | Ada by Bob, Grace edited         | 🟠 <list-fetch-finished (value: {"count":2})
+    3.02s | Ada by Bob | Grace edited         | Ada by Bob, Grace edited         | 🟠 <list-fetch-finished (value: {"count":2})
     .     | Ada by Bob | Grace edited (saved) | Ada by Bob, Grace edited (saved) | [rows, grace] ui-changed
     .     | Ada by Bob | Grace edited (saved) | Ada by Bob, Grace edited (saved) | 🟡 [users||1] <fetch-finished (value: {"id":1,"name":"Ada by Bob"})
     .     | Ada by Bob | Grace edited (saved) | Ada by Bob, Grace edited (saved) | 🟢 [users||2] <fetch-finished (value: {"id":2,"name":"Grace edited (saved)"})

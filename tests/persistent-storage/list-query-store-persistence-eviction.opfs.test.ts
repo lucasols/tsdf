@@ -551,6 +551,53 @@ describe('opfs: list query store persistence', () => {
     `);
   });
 
+  test('a cached list that lost a row is restored as loaded again, also offline, once it was loaded in full and saved', async () => {
+    const { startNextSession } = await cacheUsersListAndEvictRows({
+      storeName: 'lq-opfs-evicted-row-saved-complete',
+      evictedRows: 'User 1',
+      offlineNetwork: network.config,
+    });
+
+    // The next session is online. Both projects are deleted, which frees the
+    // item budget for both user rows
+    const onlineSession = startNextSession();
+    onlineSession.apiStore.deleteItemState('projects||1');
+    onlineSession.apiStore.deleteItemState('projects||2');
+    await advanceTime(1100);
+    await flushAllTimers();
+
+    // The users list is restored without "User 1", fetched in full and saved
+    // as a complete list again
+    const usersList = mountUsersList(onlineSession);
+    await flushAllTimers();
+    await advanceTime(1100);
+    await flushAllTimers();
+    usersList.unmount();
+    expect(usersList.renders.changesSnapshot).toMatchInlineSnapshot(`
+      "
+      -> status: loading ⋅ error: null ⋅ names: []
+      -> status: loading ⋅ error: null ⋅ names: [User 2]
+      -> status: success ⋅ error: null ⋅ names: [User 1, User 2]
+      "
+    `);
+
+    // The following start is offline. The saved list is complete, so it is
+    // shown as loaded with its cached rows. The save used to keep the stored
+    // "missing rows" flag of the earlier save, so every later start showed
+    // the list as loading, and offline as the offline error.
+    network.setOffline();
+    const { renders: offlineStartRenders } = mountUsersList(startNextSession());
+    await flushAllTimers();
+    expect(offlineStartRenders.changesSnapshot).toMatchInlineSnapshot(`
+      "
+      -> status: loading ⋅ error: null ⋅ names: []
+      -> status: success ⋅ error: null ⋅ names: [User 1, User 2]
+      -> status: refetching ⋅ error: null ⋅ names: [User 1, User 2]
+      -> status: success ⋅ error: null ⋅ names: [User 1, User 2]
+      "
+    `);
+  });
+
   test('a cached list that lost a row keeps its stored entry when the row is loaded elsewhere and the list fetch then fails', async () => {
     const { startNextSession } = await cacheUsersListAndEvictRows({
       storeName: 'lq-opfs-evicted-row-loaded-elsewhere',

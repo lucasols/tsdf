@@ -24,6 +24,7 @@ import { TEST_INITIAL_TIME } from '../mocks/testEnvUtils';
 import {
   advanceTime,
   flushAllTimers,
+  pick,
   resolveAfterAllTimers,
 } from '../utils/genericTestUtils';
 import { createOpfsPersistentStorageTestStore } from '../utils/opfsPersistentStorageTestStore';
@@ -1168,6 +1169,67 @@ describe('opfs: list query store persistence', () => {
           fields: '*'
           pos: { limit: 5, offset: 10 }
         returned_items: 5
+    `);
+  });
+
+  test('a list loaded to its last page is restored without more pages to load', async () => {
+    createOpfsPersistentStorageTestStore();
+    const productsQuery = { tableId: 'products' };
+    const products = Array.from({ length: 10 }, (_, index) => ({
+      id: index + 1,
+      name: `Product ${index + 1}`,
+    }));
+    const storeName = 'lq-opfs-last-page-roundtrip';
+    const sessionKey = 'sess1';
+    const envOptions = {
+      storeName,
+      sessionKey,
+      serverData: { products },
+      defaultQuerySize: 5,
+      offsetPagination: { maxInvalidationLimit: 100 },
+    };
+
+    // The first page is saved with more pages to load
+    const writerEnv = createEnv(envOptions);
+    writerEnv.apiStore.scheduleListQueryFetch('highPriority', productsQuery, 5);
+    await flushAllTimers();
+    await advanceTime(1100);
+    await flushAllTimers();
+
+    // Loading the last page saves the list without more pages to load
+    writerEnv.apiStore.loadMore(productsQuery);
+    await flushAllTimers();
+    await advanceTime(1100);
+    await flushAllTimers();
+    expect(
+      pick(writerEnv.apiStore.getQueryState(productsQuery), ['hasMore']),
+    ).toMatchInlineSnapshot(`hasMore: '❌'`);
+
+    // After a reload the restored list has no more pages either. Async
+    // storage used to keep the "has more" flag of the first save, so the list
+    // offered one more page, which loaded nothing.
+    const readerEnv = createEnv(envOptions);
+    await resolveAfterAllTimers(
+      readerEnv.apiStore.preloadQueryFromStorage(productsQuery),
+    );
+    expect(
+      pick(readerEnv.apiStore.getQueryState(productsQuery), [
+        'items',
+        'hasMore',
+      ]),
+    ).toMatchInlineSnapshot(`
+      hasMore: '❌'
+      items:
+        - '"products||1'
+        - '"products||2'
+        - '"products||3'
+        - '"products||4'
+        - '"products||5'
+        - '"products||6'
+        - '"products||7'
+        - '"products||8'
+        - '"products||9'
+        - '"products||10'
     `);
   });
 

@@ -133,10 +133,15 @@ export function mergeManagedAsyncStorageCustomMetadata(
   scope: AsyncStorageNamespaceScope,
   key: string,
 ): Record<string, unknown> | undefined {
-  const merged = {
+  const merged: Record<string, unknown> = {
     ...(currentCustomMetadata ?? {}),
     ...(nextCustomMetadata ?? {}),
   };
+  // A key the next metadata sets to `undefined` is no longer set: it must not
+  // keep its stored value
+  for (const metadataKey of Object.keys(merged)) {
+    if (merged[metadataKey] === undefined) delete merged[metadataKey];
+  }
   const mergedCustomMetadata =
     Object.keys(merged).length > 0 ? merged : undefined;
 

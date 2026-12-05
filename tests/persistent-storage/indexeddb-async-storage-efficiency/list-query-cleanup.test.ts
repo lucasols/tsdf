@@ -23,6 +23,7 @@ import {
   flushInvalidationPersistence,
   getAsyncListItemEntrySizeBytes,
   getAsyncListQueryEntrySizeBytes,
+  partialResourcesConfig,
   rawItemPayload,
   settleIndexedDbStorage,
   settleStartupBackgroundScan,
@@ -640,9 +641,7 @@ describe('indexeddb async storage efficiency: list-query', () => {
     expect(hook.result.current.items).toMatchInlineSnapshot(`[]`);
     expect(refetchOperations).toMatchInlineSnapshot(`
       ""
-      1.812s | 🔎 entries.byScopeLastAccessAt scope=["sess1","lq-query-becomes-empty","listQuery.query"] order=lru-desc -> ["{tableId:\\"users\\"}"]
-      1.815s | 🔎 entries.byScopeLastAccessAt scope=["sess1","lq-query-becomes-empty","listQuery.item"] order=lru-desc -> ["\\"users||1"]
-      1.861s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","lq-query-becomes-empty","listQuery.query"] put=["{tableId:\\"users\\"}"] delete=[] touch=[] static-policy
+      1.855s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","lq-query-becomes-empty","listQuery.query"] put=["{tableId:\\"users\\"}"] delete=[] touch=[] static-policy
       ""
     `);
     expect(
@@ -870,8 +869,8 @@ describe('indexeddb async storage efficiency: list-query', () => {
       }),
     ).toMatchInlineSnapshot(`
       entries:
-        "admins||4: { a: 1735689619226, p: 'admins||4' }
-        "users||3: { a: 1735689616210, p: 'users||3' }
+        "admins||4: { a: 1735689619221, p: 'admins||4' }
+        "users||3: { a: 1735689616208, p: 'users||3' }
 
       staticPolicy: { b: 147 }
     `);
@@ -884,10 +883,10 @@ describe('indexeddb async storage efficiency: list-query', () => {
     ).toMatchInlineSnapshot(`
       entries:
         {tableId:"admins"}:
-          a: 1735689619180
+          a: 1735689619175
           p: { tableId: 'admins' }
         {tableId:"users"}:
-          a: 1735689616164
+          a: 1735689616162
           p: { tableId: 'users' }
     `);
     expect(
@@ -908,10 +907,9 @@ describe('indexeddb async storage efficiency: list-query', () => {
     ).toMatchInlineSnapshot(`['"admins||4']`);
     expect(operationsBreakdown).toMatchInlineSnapshot(`
       ""
-      1.812s | 🔎 entries.byScopeLastAccessAt scope=["sess1","lq-expired-during-max-items","listQuery.query"] order=lru-desc -> ["{tableId:\\"users\\"}"]
-      1.816s | 🔎 entries.byScopeLastAccessAt scope=["sess1","lq-expired-during-max-items","listQuery.item"] order=lru-desc -> ["\\"users||3", "\\"standalone||2"]
-      1.862s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","lq-expired-during-max-items","listQuery.query"] put=["{tableId:\\"admins\\"}"] delete=[] touch=[] static-policy
-      1.91s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","lq-expired-during-max-items","listQuery.item"] put=["\\"admins||4"] delete=["\\"standalone||2"] touch=[] static-policy
+      1.813s | 🔎 entries.byScopeLastAccessAt scope=["sess1","lq-expired-during-max-items","listQuery.item"] order=lru-desc -> ["\\"users||3", "\\"standalone||2"]
+      1.859s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","lq-expired-during-max-items","listQuery.query"] put=["{tableId:\\"admins\\"}"] delete=[] touch=[] static-policy
+      1.907s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","lq-expired-during-max-items","listQuery.item"] put=["\\"admins||4"] delete=["\\"standalone||2"] touch=[] static-policy
       ""
     `);
 
@@ -1280,5 +1278,59 @@ describe('indexeddb async storage efficiency: list-query', () => {
       1.04s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","lq-cold-delete-flow","listQuery.item"] put=[] delete=["\\"users||1"] touch=[] static-policy
       ""
     `);
+  });
+  test('restored items whose loaded fields are stored count with them toward the byte budget', async () => {
+    const storeName = 'lq-restored-loaded-fields-budget';
+    const sessionKey = 'sess1';
+    const usersQuery = { tableId: 'users' };
+    const mockAdapter = createIndexedDbPersistentStorageTestStore();
+    const listQueryScope = mockAdapter.scope(storeName, sessionKey);
+    const user1 = { id: 1, name: 'User 1' };
+    const user2 = { id: 2, name: 'User 2' };
+    const loadedFields = ['id', 'name'];
+
+    // A previous visit stored two partially loaded users and the list showing
+    // them
+    listQueryScope.listQuery.seedItem('users', 1, user1, { loadedFields });
+    listQueryScope.listQuery.seedItem('users', 2, user2, { loadedFields });
+    listQueryScope.listQuery.seedQuery(usersQuery, [
+      storeItemKey('users', 1),
+      storeItemKey('users', 2),
+    ]);
+
+    // The item budget is one byte short of both stored users, loaded fields
+    // included, so one of them has to go
+    const env = createListQueryEnv({
+      storeName,
+      sessionKey,
+      partialResources: partialResourcesConfig,
+      maxItemBytes:
+        sumPersistedEntryBytes(
+          getAsyncListItemEntrySizeBytes(rawItemPayload('users', 1), user1, {
+            loadedFields,
+          }),
+          getAsyncListItemEntrySizeBytes(rawItemPayload('users', 2), user2, {
+            loadedFields,
+          }),
+        ) - 1,
+    });
+    await settleStartupBackgroundScan(mockAdapter);
+
+    // Restoring the list and saving it evicts one of the users. Counting the
+    // restored users without their stored loaded fields would make both fit
+    // and keep the storage over its budget.
+    renderHook(() =>
+      env.apiStore.useListQuery(usersQuery, {
+        disableRefetchOnMount: true,
+        fields: loadedFields,
+      }),
+    );
+    await settleIndexedDbStorage();
+    await advanceTime(1100);
+    await settleIndexedDbStorage();
+
+    expect(
+      (await listQueryScope.listQuery.listStoredItemKeys()).sort(),
+    ).toMatchInlineSnapshot(`['"users||1']`);
   });
 });

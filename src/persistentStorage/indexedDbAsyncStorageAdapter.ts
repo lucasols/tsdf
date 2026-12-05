@@ -1115,12 +1115,17 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
         string,
         AsyncStorageNamespaceGetResult<TValue, Record<string, unknown>> | null
       >();
+      const scopeId = createScopeId(
+        scope.sessionKey,
+        scope.storeName,
+        scope.kind,
+      );
 
       await Promise.all(
         uniqueKeys.map(async (key) => {
           const record = await openRequestAsPromise<
             IndexedDbEntryRecord | undefined
-          >(watch, store.get(createEntryPrimaryKey(scope, key)));
+          >(watch, store.get([scopeId, key] satisfies EntryPrimaryKey));
           if (!isValidEntryRecord(record)) {
             result.set(key, null);
             return;

@@ -1079,8 +1079,8 @@ describe('async storage efficiency: list-query', () => {
       ),
     ).toMatchInlineSnapshot(`
       e:
-        "admins||4: { a: 1735689619212, p: 'admins||4', z: 76 }
-        "users||3: { a: 1735689616251, p: 'users||3', z: 68 }
+        "admins||4: { a: 1735689619211, p: 'admins||4', z: 76 }
+        "users||3: { a: 1735689616250, p: 'users||3', z: 68 }
 
       s: { b: 147 }
     `);
@@ -1091,11 +1091,11 @@ describe('async storage efficiency: list-query', () => {
     ).toMatchInlineSnapshot(`
       e:
         {tableId:"admins"}:
-          a: 1735689619212
+          a: 1735689619211
           p: { tableId: 'admins' }
           z: 59
         {tableId:"users"}:
-          a: 1735689616252
+          a: 1735689616251
           p: { tableId: 'users' }
           z: 57
     `);

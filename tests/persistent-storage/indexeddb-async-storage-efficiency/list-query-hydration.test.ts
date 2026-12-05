@@ -1,7 +1,7 @@
 import { createLoggerStore } from '@ls-stack/utils/testUtils';
 import { renderHook } from '@testing-library/react';
 import { act } from 'react';
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { advanceTime, range } from '../../utils/genericTestUtils';
 import { startIndexedDbPersistentStorageOperationCapture } from '../../utils/indexedDbPersistentStorageOptimizationTestUtils';
 import { createIndexedDbPersistentStorageTestStore } from '../../utils/indexedDbPersistentStorageTestStore';
@@ -428,9 +428,7 @@ describe('indexeddb async storage efficiency: list-query', () => {
     ).toMatchInlineSnapshot(`['"users||1']`);
     expect(refetchOperations).toMatchInlineSnapshot(`
       ""
-      1.812s | 🔎 entries.byScopeLastAccessAt scope=["sess1","lq-query-invalidation-flow","listQuery.query"] order=lru-desc -> ["{tableId:\\"users\\"}"]
-      1.815s | 🔎 entries.byScopeLastAccessAt scope=["sess1","lq-query-invalidation-flow","listQuery.item"] order=lru-desc -> ["\\"users||1"]
-      1.861s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","lq-query-invalidation-flow","listQuery.item"] put=["\\"users||1"] delete=[] touch=[] static-policy
+      1.855s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","lq-query-invalidation-flow","listQuery.item"] put=["\\"users||1"] delete=[] touch=[] static-policy
       ""
     `);
   });
@@ -516,8 +514,6 @@ describe('indexeddb async storage efficiency: list-query', () => {
     `);
     expect(secondRefetchOperations).toMatchInlineSnapshot(`
       ""
-      1.81s | 🔎 entries.byScopeLastAccessAt scope=["sess1","lq-coalesced-invalidations","listQuery.query"] order=lru-desc -> ["{tableId:\\"users\\"}"]
-      1.81s | 🔎 entries.byScopeLastAccessAt scope=["sess1","lq-coalesced-invalidations","listQuery.item"] order=lru-desc -> ["\\"users||1"]
       1.85s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","lq-coalesced-invalidations","listQuery.item"] put=["\\"users||1"] delete=[] touch=[] static-policy
       ""
     `);
@@ -583,7 +579,7 @@ describe('indexeddb async storage efficiency: list-query', () => {
     ).toMatchInlineSnapshot(`
       entries:
         "users||1: { a: 1735689600000, o: '✅', p: 'users||1' }
-        "users||2: { a: 1735689617832, p: 'users||2' }
+        "users||2: { a: 1735689617826, p: 'users||2' }
     `);
     expect(
       await readListQueryItemPayloadSnapshot({
@@ -818,9 +814,7 @@ describe('indexeddb async storage efficiency: list-query', () => {
     `);
     expect(refetchOperations).toMatchInlineSnapshot(`
       ""
-      1.811s | 🔎 entries.byScopeLastAccessAt scope=["sess1","lq-item-invalidation-flow","listQuery.query"] order=lru-desc -> []
-      1.814s | 🔎 entries.byScopeLastAccessAt scope=["sess1","lq-item-invalidation-flow","listQuery.item"] order=lru-desc -> ["\\"users||1"]
-      1.86s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","lq-item-invalidation-flow","listQuery.item"] put=["\\"users||1"] delete=[] touch=[] static-policy
+      1.855s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","lq-item-invalidation-flow","listQuery.item"] put=["\\"users||1"] delete=[] touch=[] static-policy
       ""
     `);
   });
@@ -1205,8 +1199,13 @@ describe('indexeddb async storage efficiency: list-query', () => {
 
     const evictionOperations = readCapture.finish().timelineString;
 
+    // The items exceed their budget, so the flush lists the item metadata to
+    // choose what to evict. The queries fit theirs and are not listed.
     expect(evictionOperations).toContain(
-      'entries.byScopeLastAccessAt scope=["sess1","list-query-opfs-eviction-efficiency","listQuery.query"] order=lru-desc -> ["{tableId:\\"projects\\"}", "{tableId:\\"users\\"}"]',
+      'entries.byScopeLastAccessAt scope=["sess1","list-query-opfs-eviction-efficiency","listQuery.item"] order=lru-desc',
+    );
+    expect(evictionOperations).not.toContain(
+      'entries.byScopeLastAccessAt scope=["sess1","list-query-opfs-eviction-efficiency","listQuery.query"]',
     );
     expect(evictionOperations).toContain(
       'commit scope=["sess1","list-query-opfs-eviction-efficiency","listQuery.item"]',
@@ -1290,5 +1289,69 @@ describe('indexeddb async storage efficiency: list-query', () => {
       13.421s | 🔴 <list-fetch-finished (value: {"count":200})
       "
     `);
+  });
+  test('saving after restoring a large cached query does not parse the restored items again, and later saves do not list the stored entries', async () => {
+    const storeName = 'lq-large-query-saves';
+    const sessionKey = 'sess1';
+    const usersQuery = { tableId: 'users' };
+    const userIds = range(1, 200);
+    const mockAdapter = createIndexedDbPersistentStorageTestStore();
+    const listQueryScope = mockAdapter.scope(storeName, sessionKey);
+
+    // A previous visit persisted a large list, e.g. all users of an org
+    for (const id of userIds) {
+      listQueryScope.listQuery.seedItem('users', id, {
+        id,
+        name: `User ${id}`,
+      });
+    }
+    listQueryScope.listQuery.seedQuery(
+      usersQuery,
+      userIds.map((id) => storeItemKey('users', id)),
+    );
+
+    const env = createListQueryEnv({
+      storeName,
+      sessionKey,
+      maxQuerySize: userIds.length,
+    });
+    await settleStartupBackgroundScan(mockAdapter);
+
+    // IndexedDB returns structured values, so the restore and the save that
+    // follows have no user data to parse. The save used to parse the kept
+    // JSON snapshot of every restored user again, only to discard the result.
+    const jsonParse = vi.spyOn(JSON, 'parse');
+    renderHook(() =>
+      env.apiStore.useListQuery(usersQuery, { disableRefetchOnMount: true }),
+    );
+    await settleIndexedDbStorage();
+    await advanceTime(1100);
+    await settleIndexedDbStorage();
+    const userDataParses = jsonParse.mock.calls.filter(([text]) =>
+      text.includes('"name":"User '),
+    );
+    jsonParse.mockRestore();
+    expect(userDataParses.length).toBe(0);
+
+    // The first save listed the stored entries to learn their sizes. With
+    // the sizes known and the cache within its byte budget, a later save
+    // writes the changed item without listing the stored entries again, which
+    // reads every one of them
+    const saveCapture =
+      startIndexedDbPersistentStorageOperationCapture(mockAdapter);
+    act(() => {
+      env.apiStore.updateItemState(rawItemPayload('users', 1), (draft) => {
+        draft.name = 'Edited user';
+      });
+    });
+    await advanceTime(1100);
+    await settleIndexedDbStorage();
+
+    expect(stripTimelineDurations(saveCapture.finish().timelineString))
+      .toMatchInlineSnapshot(`
+        ""
+        | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","lq-large-query-saves","listQuery.item"] put=["\\"users||1"] delete=[] touch=[] static-policy
+        ""
+      `);
   });
 });

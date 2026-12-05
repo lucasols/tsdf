@@ -655,11 +655,11 @@ describe('sync storage efficiency: list-query', () => {
             |    └ (query data, <{tableId:"users"}>)
       .     | ✍️ #1 ❌->✅ tsdf.sess1.lq-query-remount-no-cache.lq.{tableId:"users"}
             |    └ (query data, <{tableId:"users"}>) | ❌ -> 0.12 kb
-      .     | 📖 #2 ❌ tsdf._m.r.n:sess1.lq-query-remount-no-cache.li.m
-            |    └ (items index)
-      .     | ✍️ #3 ❌->✅ tsdf.sess1.lq-query-remount-no-cache.li."users||1
+      .     | ✍️ #2 ❌->✅ tsdf.sess1.lq-query-remount-no-cache.li."users||1
             |    └ (item data, <"users||1>) | ❌ -> 0.10 kb
-      .     | ✍️ #2 ❌->✅ tsdf._m.r.n:sess1.lq-query-remount-no-cache.li.m
+      .     | 📖 #3 ❌ tsdf._m.r.n:sess1.lq-query-remount-no-cache.li.m
+            |    └ (items index)
+      .     | ✍️ #3 ❌->✅ tsdf._m.r.n:sess1.lq-query-remount-no-cache.li.m
             |    └ (items index) | ❌ -> 0.12 kb
       "
     `);
@@ -805,10 +805,10 @@ describe('sync storage efficiency: list-query', () => {
       10ms  | 📖 #1 ❌ tsdf._m.r.n:sess1.lq-item-remount-no-cache.li.m
             |    └ (items index)
             ·
-      1.81s | 📖 #1 ❌ tsdf._m.r.n:sess1.lq-item-remount-no-cache.li.m
-            |    └ (items index)
-      .     | ✍️ #2 ❌->✅ tsdf.sess1.lq-item-remount-no-cache.li."users||1
+      1.81s | ✍️ #2 ❌->✅ tsdf.sess1.lq-item-remount-no-cache.li."users||1
             |    └ (item data, <"users||1>) | ❌ -> 0.10 kb
+      .     | 📖 #1 ❌ tsdf._m.r.n:sess1.lq-item-remount-no-cache.li.m
+            |    └ (items index)
       .     | ✍️ #1 ❌->✅ tsdf._m.r.n:sess1.lq-item-remount-no-cache.li.m
             |    └ (items index) | ❌ -> 0.12 kb
       "
