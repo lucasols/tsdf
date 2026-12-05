@@ -1,6 +1,6 @@
 {
   "name": "tsdf",
-  "version": "18.14.6",
+  "version": "18.14.7",
   "description": "A data fetching solution based on t-state",
   "license": "PolyForm-Noncommercial-1.0.0",
   "author": "Lucas Santos",
