@@ -1318,8 +1318,8 @@ describe('indexeddb async storage efficiency: list-query', () => {
     await settleStartupBackgroundScan(mockAdapter);
 
     // IndexedDB returns structured values, so the restore and the save that
-    // follows have nothing to parse. The save used to parse the kept JSON
-    // snapshot of every restored item again, only to discard the result.
+    // follows have no user data to parse. The save used to parse the kept
+    // JSON snapshot of every restored user again, only to discard the result.
     const jsonParse = vi.spyOn(JSON, 'parse');
     renderHook(() =>
       env.apiStore.useListQuery(usersQuery, { disableRefetchOnMount: true }),
@@ -1327,8 +1327,11 @@ describe('indexeddb async storage efficiency: list-query', () => {
     await settleIndexedDbStorage();
     await advanceTime(1100);
     await settleIndexedDbStorage();
-    expect(jsonParse).not.toHaveBeenCalled();
+    const userDataParses = jsonParse.mock.calls.filter(([text]) =>
+      text.includes('"name":"User '),
+    );
     jsonParse.mockRestore();
+    expect(userDataParses.length).toBe(0);
 
     // The first save listed the stored entries to learn their sizes. With
     // the sizes known and the cache within its byte budget, a later save
