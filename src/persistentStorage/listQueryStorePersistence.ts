@@ -475,7 +475,8 @@ export function setupListQueryPersistence<
     {
       asyncValueCodec: asyncItemStorageValueCodec,
       getManifestMeta: (data) => ({
-        ...(data.loadedFields !== undefined ? { f: data.loadedFields } : {}),
+        // Set even when undefined, so a save clears the stored value
+        f: data.loadedFields,
         p: data.payload,
       }),
       valueCodec: itemStorageValueCodec,
@@ -489,9 +490,10 @@ export function setupListQueryPersistence<
     {
       asyncValueCodec: asyncQueryStorageValueCodec,
       valueCodec: queryStorageValueCodec,
+      // `h` and `m` are set even when false, so a save clears stored flags
       getManifestMeta: (data) => ({
-        ...(data.hasMore ? { h: true as const } : {}),
-        ...(data.missingItems ? { m: true as const } : {}),
+        h: data.hasMore ? true : undefined,
+        m: data.missingItems ? true : undefined,
         p: data.payload,
       }),
     },
@@ -4085,7 +4087,8 @@ export function setupListQueryPersistence<
       };
       finalItemDataByKey.set(itemKey, {
         metadata: {
-          ...(loadedFields !== undefined ? { f: loadedFields } : {}),
+          // Set even when undefined, so a save clears the stored value
+          f: loadedFields,
           p: itemQuery.payload,
           ...(getItemDerivedGroup
             ? { g: getItemDerivedGroup(item, itemQuery.payload) }

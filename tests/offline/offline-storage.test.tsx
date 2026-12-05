@@ -2194,3 +2194,76 @@ test.each([
   },
   10_000,
 );
+
+// local storage replaces the stored flags on each save, so only async storage
+// could keep a stale one
+test('a chat loaded after messages were sent offline to it is shown as loaded after reloading offline (async storage)', async () => {
+  const adapter = opfsPersistentStorage;
+  const sessionKey = 'offline-chat-loaded-later-session';
+  const storeName = 'offline-chat-loaded-later-messages';
+  createOpfsPersistentStorageTestStore();
+  network.setOffline();
+
+  const chatUI = createLoggerStore();
+  function renderChat(chat: ReturnType<typeof createChatEnv>) {
+    return renderHook(() => {
+      const { status, items } = chat.env.apiStore.useListQuery(chatQuery, {
+        itemSelector: (item) => item.text,
+      });
+      chatUI.add({ status, items: items.join(', ') });
+    });
+  }
+
+  // A message is sent offline in a chat never loaded on this device: the
+  // chat is saved with the message, flagged as not loaded
+  chatUI.addMark('send a message in a chat never loaded, offline');
+  const first = createChatEnv({ adapter, sessionKey, storeName });
+  const firstChat = renderChat(first);
+  await flushAllTimers();
+  await first.sendMessage({ id: 10, name: 'Ada', text: 'Hello' }, [chatQuery]);
+  await flushAllTimers();
+
+  // Back online, the message is sent and the chat loads, which saves it as
+  // a loaded chat
+  chatUI.addMark('go online');
+  act(() => {
+    network.goOnline();
+  });
+  await flushAllTimers();
+  firstChat.unmount();
+
+  // Reloading offline shows the saved chat as loaded. Async storage used to
+  // keep the "not loaded" flag of the first save, so the chat was shown as
+  // loading and then as the offline error after every reload.
+  chatUI.addMark('reload offline');
+  network.setOffline();
+  first.env.apiStore.dispose();
+  resetSessionForTests();
+  const second = createChatEnv({ adapter, sessionKey, storeName });
+  const secondChat = renderChat(second);
+  await flushAllTimers();
+
+  expect(chatUI.changesSnapshot).toMatchInlineSnapshot(`
+      "
+
+      >>> send a message in a chat never loaded, offline
+
+      -> status: loading ⋅ items: ''
+      -> status: error ⋅ items: ''
+      -> status: error ⋅ items: Hello
+
+      >>> go online
+
+      -> status: error ⋅ items: Hello
+      -> status: loading ⋅ items: Hello
+      -> status: success ⋅ items: Hi, Hello
+
+      >>> reload offline
+
+      -> status: loading ⋅ items: ''
+      -> status: success ⋅ items: Hi, Hello
+      "
+    `);
+
+  secondChat.unmount();
+}, 10_000);
