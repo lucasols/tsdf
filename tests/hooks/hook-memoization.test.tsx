@@ -794,6 +794,58 @@ describe('list-query hook memoization', () => {
     expect(hook.result.current).toBe(prevItems);
   });
 
+  test('components reading the same list query share one items array until one of its items changes', async () => {
+    const env = createListQueryStoreTestEnv(initialServerData, {
+      testScenario: { loaded: { tables: ['users', 'products'] } },
+      usesRealTimeUpdates: true,
+    });
+
+    // Many components can read the same large query (e.g. only to know if it
+    // is loading): they shouldn't each build their own copy of the items
+    const first = renderHook(() =>
+      env.apiStore.useListQuery({ tableId: 'users' }),
+    );
+    const second = renderHook(() =>
+      env.apiStore.useListQuery({ tableId: 'users' }),
+    );
+    await flushAllTimers();
+
+    const sharedItems = first.result.current.items;
+    expect(sharedItems).toHaveLength(5);
+    expect(second.result.current.items).toBe(sharedItems);
+
+    // An update of another query keeps the shared array
+    act(() => {
+      env.serverTable.setItem('products||1', {
+        id: 1,
+        name: 'Changed Product 1',
+      });
+      env.apiStore.invalidateQueryAndItems({
+        itemPayload: false,
+        queryPayload: { tableId: 'products' },
+      });
+    });
+    await flushAllTimers();
+
+    expect(first.result.current.items).toBe(sharedItems);
+    expect(second.result.current.items).toBe(sharedItems);
+
+    // A change of one of the query's items gives both a new array with it
+    act(() => {
+      env.apiStore.updateItemState('users||2', (draft) => {
+        draft.name = 'Changed User 2';
+      });
+    });
+
+    const updatedItems = first.result.current.items;
+    expect(updatedItems).not.toBe(sharedItems);
+    expect(second.result.current.items).toBe(updatedItems);
+    expect(updatedItems[1]).toMatchInlineSnapshot(`
+      id: 2
+      name: 'Changed User 2'
+    `);
+  });
+
   test('useListQuery keeps selector results stable when selector identity is memoized', async () => {
     const env = createListQueryStoreTestEnv(initialServerData, {
       testScenario: { loaded: { tables: ['users', 'products', 'orders'] } },

@@ -1469,23 +1469,34 @@ export function setupListQueryPersistence<
     memory.set(key, { lastAccessAt, snapshot });
   }
 
-  function materializeHydratedItemState(
-    itemKey: string,
-    itemState: {
-      item: ItemState;
-      itemQuery: TSDFItemQuery<ItemPayload>;
-      loadedFields: ItemLoadedFields | undefined;
-    },
+  /**
+   * Writes hydrated items to the store in a single update, so restoring a
+   * large batch copies the item maps and notifies subscribers once instead of
+   * once per item.
+   */
+  function materializeHydratedItemStates(
+    entries: [
+      itemKey: string,
+      itemState: {
+        item: ItemState;
+        itemQuery: TSDFItemQuery<ItemPayload>;
+        loadedFields: ItemLoadedFields | undefined;
+      },
+    ][],
   ): void {
-    if (!storeRef) return;
+    if (!storeRef || entries.length === 0) return;
 
-    storageRestoredItemKeys.add(itemKey);
+    for (const [itemKey] of entries) {
+      storageRestoredItemKeys.add(itemKey);
+    }
     suppressedPersistedStateFlushes++;
     storeRef.produceState((draft) => {
-      draft.items[itemKey] = itemState.item;
-      draft.itemQueries[itemKey] = itemState.itemQuery;
-      if (itemState.loadedFields !== undefined) {
-        draft.itemLoadedFields[itemKey] = itemState.loadedFields;
+      for (const [itemKey, itemState] of entries) {
+        draft.items[itemKey] = itemState.item;
+        draft.itemQueries[itemKey] = itemState.itemQuery;
+        if (itemState.loadedFields !== undefined) {
+          draft.itemLoadedFields[itemKey] = itemState.loadedFields;
+        }
       }
     });
   }
@@ -1976,10 +1987,16 @@ export function setupListQueryPersistence<
       : undefined;
   }
 
+  /**
+   * Validates an item loaded from async storage. Items that must be written to
+   * the store are pushed to `toMaterialize`, so callers can restore a whole
+   * batch in one store update.
+   */
   function resolveAsyncPreloadedItem(
     itemKey: string,
     cached: PersistedListQueryItemData<ItemState | StorageState> | null,
     currentGeneration: number,
+    toMaterialize: Parameters<typeof materializeHydratedItemStates>[0],
   ): boolean {
     if (currentGeneration !== generation || !storeRef) {
       return false;
@@ -2016,9 +2033,47 @@ export function setupListQueryPersistence<
       );
     }
 
-    materializeHydratedItemState(itemKey, itemState);
+    toMaterialize.push([itemKey, itemState]);
 
     return true;
+  }
+
+  /**
+   * Restores items from local storage synchronously, writing all of them to
+   * the store in a single update.
+   */
+  function preloadLocalStorageItems(itemKeys: string[]): boolean[] {
+    const store = storeRef;
+    if (!store) return itemKeys.map(() => false);
+
+    const toMaterialize: Parameters<typeof materializeHydratedItemStates>[0] =
+      [];
+    const resultByKey = new Map<string, boolean>();
+
+    const results = itemKeys.map((itemKey) => {
+      const existingItemQuery = store.state.itemQueries[itemKey];
+      const existingItem = store.state.items[itemKey];
+      // `itemLoadedFields` is optional metadata (absent for items persisted
+      // without it, where `inferFields` governs), so state presence is judged
+      // by the item and its query alone.
+      if (existingItemQuery !== undefined && existingItem !== undefined) {
+        return existingItemQuery !== null;
+      }
+      if (existingItemQuery === null) return false;
+
+      const knownResult = resultByKey.get(itemKey);
+      if (knownResult !== undefined) return knownResult;
+
+      const itemState = readHydratedItem(itemKey);
+      resultByKey.set(itemKey, itemState !== undefined);
+      if (!itemState) return false;
+
+      toMaterialize.push([itemKey, itemState]);
+      return true;
+    });
+
+    materializeHydratedItemStates(toMaterialize);
+    return results;
   }
 
   async function preloadItem(itemKey: string): Promise<boolean> {
@@ -2034,12 +2089,7 @@ export function setupListQueryPersistence<
     if (existingItemQuery === null) return false;
 
     if (localStorageAdapter !== null) {
-      const itemState = readHydratedItem(itemKey);
-      if (!itemState) return false;
-
-      materializeHydratedItemState(itemKey, itemState);
-
-      return true;
+      return preloadLocalStorageItems([itemKey])[0] ?? false;
     }
 
     const existingPromise = pendingItemPreloads.get(itemKey);
@@ -2048,9 +2098,19 @@ export function setupListQueryPersistence<
     const currentGeneration = generation;
     const promise = itemNamespace
       .load(itemKey, { touch: 'coarse' })
-      .then((cached) =>
-        resolveAsyncPreloadedItem(itemKey, cached, currentGeneration),
-      )
+      .then((cached) => {
+        const toMaterialize: Parameters<
+          typeof materializeHydratedItemStates
+        >[0] = [];
+        const result = resolveAsyncPreloadedItem(
+          itemKey,
+          cached,
+          currentGeneration,
+          toMaterialize,
+        );
+        materializeHydratedItemStates(toMaterialize);
+        return result;
+      })
       .finally(() => {
         if (currentGeneration === generation) {
           pendingItemPreloads.delete(itemKey);
@@ -2062,7 +2122,10 @@ export function setupListQueryPersistence<
   }
 
   async function preloadItems(itemKeys: string[]): Promise<boolean[]> {
-    if (localStorageAdapter !== null || itemKeys.length <= 1) {
+    if (localStorageAdapter !== null) {
+      return preloadLocalStorageItems(itemKeys);
+    }
+    if (itemKeys.length <= 1) {
       return Promise.all(itemKeys.map((itemKey) => preloadItem(itemKey)));
     }
     if (!storeRef) return itemKeys.map(() => false);
@@ -2097,6 +2160,9 @@ export function setupListQueryPersistence<
         .loadMany(batchKeys, { touch: 'coarse' })
         .then((cachedEntries) => {
           const resolved = new Map<string, boolean>();
+          const toMaterialize: Parameters<
+            typeof materializeHydratedItemStates
+          >[0] = [];
           for (const [index, itemKey] of batchKeys.entries()) {
             resolved.set(
               itemKey,
@@ -2104,9 +2170,11 @@ export function setupListQueryPersistence<
                 itemKey,
                 cachedEntries[index] ?? null,
                 currentGeneration,
+                toMaterialize,
               ),
             );
           }
+          materializeHydratedItemStates(toMaterialize);
           return resolved;
         });
 
@@ -2140,9 +2208,7 @@ export function setupListQueryPersistence<
 
       const activeStore = storeRef;
 
-      for (const itemKey of persistedQuery.items) {
-        void preloadItem(itemKey);
-      }
+      preloadLocalStorageItems(persistedQuery.items);
 
       const filteredItemKeys = persistedQuery.items.filter((itemKey) => {
         return (

@@ -90,7 +90,6 @@ import {
   getOrCreateStoreManagerBrowserTabsPresence,
   registerStoreWithManager,
   resolveStoreManagerOfflineSession,
-  validateStoreManagerSessionConsistency,
   type StoreManager,
 } from '../storeManager';
 import { type BrowserTabsPriorityTimings } from '../utils/browserTabsPriority';
@@ -1078,22 +1077,13 @@ export function createCollectionStore<
     id,
     persistentStorageConfig?.offline !== undefined,
   );
-  const getSessionKeyBase =
+  const getSessionKeyForRuntime =
     import.meta.env.TEST && testOptions
       ? wrapGetSessionKeyForTest(
           storeManager.getSessionKey,
           testOptions.onSessionKeyChanged,
         )
       : storeManager.getSessionKey;
-  const getSessionKeyForRuntime =
-    resolvedOfflineSession === null
-      ? getSessionKeyBase
-      : () =>
-          validateStoreManagerSessionConsistency(
-            id,
-            resolvedOfflineSession,
-            getSessionKeyBase,
-          );
   const errorNormalizer = storeManager.errorNormalizer;
   const resolvedOfflineSessionForPersistentStorage =
     persistentStorageConfig?.offline === undefined

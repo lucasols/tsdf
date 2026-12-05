@@ -1,9 +1,10 @@
+import { createLoggerStore } from '@ls-stack/utils/testUtils';
 import { renderHook } from '@testing-library/react';
 import { act } from 'react';
 import { describe, expect, test } from 'vitest';
 import { estimateManagedAsyncStorageEntrySizeBytes } from '../../../src/persistentStorage/asyncStorageAdapter';
 import { getDefaultMaxBytesForScope } from '../../../src/persistentStorage/persistentStorageDefaults';
-import { advanceTime } from '../../utils/genericTestUtils';
+import { advanceTime, range } from '../../utils/genericTestUtils';
 import {
   getIndexedDbStructureSnapshot,
   getParsedIndexedDbRecordData,
@@ -1640,5 +1641,60 @@ describe('indexeddb async storage efficiency: collection', () => {
 
     expect(mockAdapter.payloadGetRequests).toMatchInlineSnapshot(`[]`);
     expect(mockAdapter.listKeysRequests).toMatchInlineSnapshot(`[]`);
+  });
+
+  test('restoring many cached items writes them to the store in one update', async () => {
+    const storeName = 'col-many-items-hydration';
+    const sessionKey = 'sess1';
+    // Kept to 200 items because the fake IndexedDB used in tests gets slow
+    // with more entries
+    const userIds = range(1, 200);
+    const mockAdapter = createIndexedDbPersistentStorageTestStore();
+    const collectionScope = mockAdapter.scope(storeName, sessionKey);
+
+    // A previous visit persisted many items, e.g. the users of a long list
+    for (const id of userIds) {
+      collectionScope.collection.seedItem(`user-${id}`, {
+        value: { id: `user-${id}`, name: `User ${id}` },
+      });
+    }
+
+    const env = createCollectionEnv({ storeName, sessionKey });
+    await settleStartupBackgroundScan(mockAdapter);
+
+    // Every store update copies the item records and notifies all
+    // subscribers, so restoring the items one update at a time would cost
+    // O(items²)
+    const storeUpdates = createLoggerStore();
+    const unsubscribe = env.store.subscribe(({ current }) => {
+      storeUpdates.add({ items: Object.keys(current).length });
+    });
+
+    const renders = createLoggerStore();
+    renderHook(() => {
+      const results = env.apiStore.useMultipleItems(
+        userIds.map((id) => ({ payload: `user-${id}` })),
+        { disableRefetchOnMount: true },
+      );
+      renders.add({
+        loaded: results.filter((result) => result.status === 'success').length,
+      });
+    });
+
+    await settleIndexedDbStorage();
+    unsubscribe();
+
+    // One update restores all the items
+    expect(storeUpdates.changesSnapshot).toMatchInlineSnapshot(`
+      "
+      -> items: 200
+      "
+    `);
+    expect(renders.changesSnapshot).toMatchInlineSnapshot(`
+      "
+      -> loaded: 0
+      -> loaded: 200
+      "
+    `);
   });
 });

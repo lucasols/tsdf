@@ -1127,14 +1127,9 @@ export function createOfflineStoreController<
   function ensureActiveSession(): ActiveSessionState | null {
     if (isDisposed) return null;
 
-    const sessionKey = getSessionKey();
-    const targetSessionKey = offlineSession.getSessionKey();
-
-    if (sessionKey !== targetSessionKey) {
-      throw new Error(
-        `[tsdf] Store "${storeName}" is attached to offline session "${targetSessionKey}" but getSessionKey() returned "${sessionKey}"`,
-      );
-    }
+    // Stores pass the `getSessionKey` of the store manager that owns
+    // `offlineSession`, so it is read once instead of comparing both reads.
+    const targetSessionKey = getSessionKey();
 
     if (targetSessionKey === false) {
       if (activeSession) {

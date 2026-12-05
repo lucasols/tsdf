@@ -555,16 +555,27 @@ export function setupCollectionPersistence<
     knownPersistedKeys?.delete(itemKey);
   }
 
-  function materializeHydratedItem(
-    itemKey: string,
-    item: TSFDCollectionItem<ItemState, ItemPayload>,
+  /**
+   * Writes hydrated items to the store in a single update, so restoring a
+   * large batch copies the state and notifies subscribers once instead of
+   * once per item.
+   */
+  function materializeHydratedItems(
+    entries: [
+      itemKey: string,
+      item: TSFDCollectionItem<ItemState, ItemPayload>,
+    ][],
   ): void {
-    if (!storeRef) return;
+    if (!storeRef || entries.length === 0) return;
 
-    restoredItemKeys.add(itemKey);
+    for (const [itemKey] of entries) {
+      restoredItemKeys.add(itemKey);
+    }
     suppressedPersistedStateFlushes++;
     storeRef.produceState((draft) => {
-      draft[itemKey] = item;
+      for (const [itemKey, item] of entries) {
+        draft[itemKey] = item;
+      }
     });
   }
 
@@ -704,10 +715,16 @@ export function setupCollectionPersistence<
     return snapshot ? parseHydratedItemSnapshot(snapshot) : undefined;
   }
 
+  /**
+   * Validates an item loaded from async storage. Items that must be written to
+   * the store are pushed to `toMaterialize`, so callers can restore a whole
+   * batch in one store update.
+   */
   function resolveAsyncPreloadedItem(
     itemKey: string,
     cached: PersistedCollectionItemData<ItemState | StorageState> | null,
     currentGeneration: number,
+    toMaterialize: Parameters<typeof materializeHydratedItems>[0],
   ): boolean {
     if (currentGeneration !== generation || !storeRef) {
       return false;
@@ -746,9 +763,41 @@ export function setupCollectionPersistence<
       return storeRef.state[itemKey] !== null;
     }
 
-    materializeHydratedItem(itemKey, validated);
+    toMaterialize.push([itemKey, validated]);
 
     return true;
+  }
+
+  /**
+   * Restores items from local storage synchronously, writing all of them to
+   * the store in a single update.
+   */
+  function preloadLocalStorageItems(itemKeys: string[]): boolean[] {
+    const store = storeRef;
+    if (!store) return itemKeys.map(() => false);
+
+    const toMaterialize: Parameters<typeof materializeHydratedItems>[0] = [];
+    const resultByKey = new Map<string, boolean>();
+
+    const results = itemKeys.map((itemKey) => {
+      const existingItem = store.state[itemKey];
+      if (existingItem !== undefined) {
+        return existingItem !== null;
+      }
+
+      const knownResult = resultByKey.get(itemKey);
+      if (knownResult !== undefined) return knownResult;
+
+      const validated = readHydratedItem(itemKey);
+      resultByKey.set(itemKey, validated !== undefined);
+      if (!validated) return false;
+
+      toMaterialize.push([itemKey, validated]);
+      return true;
+    });
+
+    materializeHydratedItems(toMaterialize);
+    return results;
   }
 
   async function preloadItem(itemKey: string): Promise<boolean> {
@@ -759,17 +808,7 @@ export function setupCollectionPersistence<
     }
 
     if (localStorageAdapter !== null) {
-      const validated = readHydratedItem(itemKey);
-      if (!validated) return false;
-
-      const currentItem = storeRef.state[itemKey];
-      if (currentItem !== undefined) {
-        return currentItem !== null;
-      }
-
-      materializeHydratedItem(itemKey, validated);
-
-      return true;
+      return preloadLocalStorageItems([itemKey])[0] ?? false;
     }
 
     const existingPromise = pendingPreloads.get(itemKey);
@@ -778,9 +817,18 @@ export function setupCollectionPersistence<
     const currentGeneration = generation;
     const promise = namespace
       .load(itemKey, { touch: 'coarse' })
-      .then((cached) =>
-        resolveAsyncPreloadedItem(itemKey, cached, currentGeneration),
-      )
+      .then((cached) => {
+        const toMaterialize: Parameters<typeof materializeHydratedItems>[0] =
+          [];
+        const result = resolveAsyncPreloadedItem(
+          itemKey,
+          cached,
+          currentGeneration,
+          toMaterialize,
+        );
+        materializeHydratedItems(toMaterialize);
+        return result;
+      })
       .finally(() => {
         if (currentGeneration === generation) {
           pendingPreloads.delete(itemKey);
@@ -792,7 +840,10 @@ export function setupCollectionPersistence<
   }
 
   async function preloadItems(itemKeys: string[]): Promise<boolean[]> {
-    if (localStorageAdapter !== null || itemKeys.length <= 1) {
+    if (localStorageAdapter !== null) {
+      return preloadLocalStorageItems(itemKeys);
+    }
+    if (itemKeys.length <= 1) {
       return Promise.all(itemKeys.map((itemKey) => preloadItem(itemKey)));
     }
     if (!storeRef) return itemKeys.map(() => false);
@@ -821,6 +872,8 @@ export function setupCollectionPersistence<
         .loadMany(batchKeys, { touch: 'coarse' })
         .then((cachedEntries) => {
           const resolved = new Map<string, boolean>();
+          const toMaterialize: Parameters<typeof materializeHydratedItems>[0] =
+            [];
           for (const [index, itemKey] of batchKeys.entries()) {
             resolved.set(
               itemKey,
@@ -828,9 +881,11 @@ export function setupCollectionPersistence<
                 itemKey,
                 cachedEntries[index] ?? null,
                 currentGeneration,
+                toMaterialize,
               ),
             );
           }
+          materializeHydratedItems(toMaterialize);
           return resolved;
         });
 

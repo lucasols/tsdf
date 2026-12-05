@@ -868,8 +868,8 @@ describe('collection items', () => {
       >>> back online: the creation replays, then the rename
 
       -> item: temp:Margaret ⋅ offlineState: {syncState:syncing, pendingMutations:2, requiresResolution:❌, isUnsentCreation:✅, creationAttempted:✅}
-      -> item: users||4 ⋅ offlineState: {syncState:pending, pendingMutations:1, requiresResolution:❌, isUnsentCreation:❌, creationAttempted:❌}
       -> item: temp:Margaret ⋅ offlineState: {syncState:syncing, pendingMutations:1, requiresResolution:❌, isUnsentCreation:✅, creationAttempted:✅}
+      -> item: users||4 ⋅ offlineState: {syncState:pending, pendingMutations:1, requiresResolution:❌, isUnsentCreation:❌, creationAttempted:❌}
       -> item: temp:Margaret ⋅ offlineState: null
       -> item: users||4 ⋅ offlineState: {syncState:syncing, pendingMutations:1, requiresResolution:❌, isUnsentCreation:❌, creationAttempted:❌}
       -> item: users||4 ⋅ offlineState: null

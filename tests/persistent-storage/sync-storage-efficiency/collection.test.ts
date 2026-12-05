@@ -1,3 +1,4 @@
+import { createLoggerStore } from '@ls-stack/utils/testUtils';
 import { renderHook } from '@testing-library/react';
 import { act } from 'react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
@@ -6,7 +7,11 @@ import { scheduleLocalStorageMaintenance } from '../../../src/persistentStorage/
 import { localPersistentStorage } from '../../../src/persistentStorage/storageAdapter';
 import { getPayloadKey } from '../../../src/utils/getPayloadKey';
 import { TEST_INITIAL_TIME } from '../../mocks/testEnvUtils';
-import { advanceTime, flushAllTimers } from '../../utils/genericTestUtils';
+import {
+  advanceTime,
+  flushAllTimers,
+  range,
+} from '../../utils/genericTestUtils';
 import {
   getLocalStorageTree,
   getParsedLocalStorageValue,
@@ -1326,5 +1331,55 @@ describe('sync storage efficiency: collection', () => {
     const getItemStateOperations = getItemStateCapture.finish().timelineString;
 
     expect(getItemStateOperations).toMatchInlineSnapshot(`"empty"`);
+  });
+
+  test('restoring many cached items writes them to the store in one update', async () => {
+    const storeName = 'col-many-items-hydration';
+    const sessionKey = 'sess1';
+    const userIds = range(1, 200);
+
+    // A previous visit persisted many items, e.g. the users of a long list
+    for (const id of userIds) {
+      setCachedCollectionItem(storeName, sessionKey, `user-${id}`, {
+        value: { id: `user-${id}`, name: `User ${id}` },
+      });
+    }
+
+    const env = createCollectionEnv({ storeName, sessionKey });
+    await settleStartupBackgroundScan();
+
+    // Every store update copies the item records and notifies all
+    // subscribers, so restoring the items one update at a time would cost
+    // O(items²)
+    const storeUpdates = createLoggerStore();
+    const unsubscribe = env.store.subscribe(({ current }) => {
+      storeUpdates.add({ items: Object.keys(current).length });
+    });
+
+    const renders = createLoggerStore();
+    renderHook(() => {
+      const results = env.apiStore.useMultipleItems(
+        userIds.map((id) => ({ payload: `user-${id}` })),
+        { disableRefetchOnMount: true },
+      );
+      renders.add({
+        loaded: results.filter((result) => result.status === 'success').length,
+      });
+    });
+
+    await flushAllTimers();
+    unsubscribe();
+
+    // One update restores all the items
+    expect(storeUpdates.changesSnapshot).toMatchInlineSnapshot(`
+      "
+      -> items: 200
+      "
+    `);
+    expect(renders.changesSnapshot).toMatchInlineSnapshot(`
+      "
+      -> loaded: 200
+      "
+    `);
   });
 });

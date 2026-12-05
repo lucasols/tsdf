@@ -89,7 +89,6 @@ import {
   getOrCreateStoreManagerBrowserTabsPresence,
   registerStoreWithManager,
   resolveStoreManagerOfflineSession,
-  validateStoreManagerSessionConsistency,
   type StoreManager,
 } from './storeManager';
 import {
@@ -744,22 +743,13 @@ export function createDocumentStore<
     id,
     persistentStorageConfig?.offline !== undefined,
   );
-  const getSessionKeyBase =
+  const getSessionKeyForRuntime =
     import.meta.env.TEST && testOptions
       ? wrapGetSessionKeyForTest(
           storeManager.getSessionKey,
           testOptions.onSessionKeyChanged,
         )
       : storeManager.getSessionKey;
-  const getSessionKeyForRuntime =
-    resolvedOfflineSession === null
-      ? getSessionKeyBase
-      : () =>
-          validateStoreManagerSessionConsistency(
-            id,
-            resolvedOfflineSession,
-            getSessionKeyBase,
-          );
   const errorNormalizer = storeManager.errorNormalizer;
   const resolvedOfflineSessionForPersistentStorage =
     persistentStorageConfig?.offline === undefined

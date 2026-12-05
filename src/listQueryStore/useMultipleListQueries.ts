@@ -123,6 +123,36 @@ export type UseMultipleListQueriesOptions<
   debouncePayload?: PayloadDebounce;
 };
 
+/**
+ * Items selected for a query without an `itemSelector`, shared by every hook
+ * reading the same query. Keyed first by the store `items` record, so entries
+ * are released once an item update replaces it (queries no component reads
+ * anymore don't keep old records alive), then by the query's item keys array.
+ * An entry is valid while `itemQueries` and the requested fields are the same.
+ */
+export type SharedQueryItemsCache<ItemState extends ValidStoreState> = WeakMap<
+  Record<string, ItemState | null>,
+  WeakMap<
+    readonly string[],
+    {
+      itemQueries: Record<string, unknown>;
+      fields: FieldsInput | undefined;
+      result: ItemState[];
+    }
+  >
+>;
+
+function isSameFields(
+  left: FieldsInput | undefined,
+  right: FieldsInput | undefined,
+): boolean {
+  if (left === right) return true;
+  if (!Array.isArray(left) || !Array.isArray(right)) return false;
+  if (left.length !== right.length) return false;
+
+  return left.every((field, index) => field === right[index]);
+}
+
 export function useMultipleListQueries<
   ItemState extends ValidStoreState,
   QueryPayload extends ValidPayload,
@@ -191,6 +221,7 @@ export function useMultipleListQueries<
   offlineOverlays: Readonly<
     Record<string, ListQueryOfflineOverlay<ItemState, ItemPayload>>
   >,
+  sharedQueryItemsCache: SharedQueryItemsCache<ItemState>,
 ): readonly TSFDUseListQueryReturn<
   SelectedItem,
   QueryPayload,
@@ -409,6 +440,70 @@ export function useMultipleListQueries<
       });
     },
     [activeOfflineOverlays, itemSelector, partialResources],
+  );
+
+  const hasActiveOfflineOverlays = useMemo(() => {
+    for (const _ in activeOfflineOverlays) return true;
+    return false;
+  }, [activeOfflineOverlays]);
+
+  /**
+   * Selects the items of a query from the store state. Hooks without an
+   * `itemSelector` or offline overlays share the selected array, so many
+   * components reading the same large query don't each rebuild it, and the
+   * result keeps its identity while the query's items are unchanged.
+   */
+  const selectQueryItemsFromState = useCallback(
+    (
+      state: State,
+      visibleItemKeys: readonly string[],
+      fields: FieldsInput | undefined,
+    ): SelectedItem[] => {
+      const getStateItem = (itemKey: string) => ({
+        item: state.items[itemKey],
+        itemPayload: state.itemQueries[itemKey]?.payload,
+      });
+
+      if (itemSelector || hasActiveOfflineOverlays) {
+        return selectVisibleItems(visibleItemKeys, fields, getStateItem);
+      }
+
+      let cacheByItemKeys = sharedQueryItemsCache.get(state.items);
+      const cached = cacheByItemKeys?.get(visibleItemKeys);
+      if (
+        cached &&
+        cached.itemQueries === state.itemQueries &&
+        isSameFields(cached.fields, fields)
+      ) {
+        // WORKAROUND: without an itemSelector SelectedItem is ItemState, but
+        // the runtime check does not narrow the caller's generic.
+        return __LEGIT_CAST__<SelectedItem[], ItemState[]>(cached.result);
+      }
+
+      const result = selectVisibleItems(visibleItemKeys, fields, getStateItem);
+      // The array is shared between hooks, so mutating it in one component
+      // would change the items other components see.
+      if (import.meta.env.DEV) Object.freeze(result);
+      if (!cacheByItemKeys) {
+        cacheByItemKeys = new WeakMap();
+        sharedQueryItemsCache.set(state.items, cacheByItemKeys);
+      }
+      cacheByItemKeys.set(visibleItemKeys, {
+        itemQueries: state.itemQueries,
+        fields,
+        // WORKAROUND: without an itemSelector the selected items are the
+        // ItemState values themselves, see the default branch of
+        // selectVisibleItems.
+        result: __LEGIT_CAST__<ItemState[], SelectedItem[]>(result),
+      });
+      return result;
+    },
+    [
+      hasActiveOfflineOverlays,
+      itemSelector,
+      selectVisibleItems,
+      sharedQueryItemsCache,
+    ],
   );
 
   const getUnresolvedPendingInvalidationFields = useCallback(
@@ -939,10 +1034,7 @@ export function useMultipleListQueries<
             status,
             items: shouldHideItemsWhileLoading
               ? []
-              : selectVisibleItems(visibleItemKeys, fields, (itemKey) => ({
-                  item: state.items[itemKey],
-                  itemPayload: state.itemQueries[itemKey]?.payload,
-                })),
+              : selectQueryItemsFromState(state, visibleItemKeys, fields),
             error,
             hasMore: isOfflineMode
               ? effectiveQuery.query.hasMore &&
@@ -976,7 +1068,7 @@ export function useMultipleListQueries<
       queriesWithId,
       readFallbackQueryState,
       resolveEffectiveQuery,
-      selectVisibleItems,
+      selectQueryItemsFromState,
     ],
   );
 
