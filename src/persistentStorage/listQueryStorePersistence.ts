@@ -57,6 +57,7 @@ import {
   createShouldIgnoreItemPredicate,
   createTimedKeySet,
   getSerializedStringSize,
+  getSizesWhenAllFitByteBudget,
   keepEntriesWithinByteBudget,
   keepEntriesWithinByteBudgetDuringIdle,
   removeAsyncMaintenanceEntriesIfUnchanged,
@@ -1466,29 +1467,6 @@ export function setupListQueryPersistence<
       return fallback;
     }
     return remembered.lastAccessAt;
-  }
-
-  /**
-   * Sizes of the entries a flush keeps when all of them are known and fit the
-   * byte budget, so the budget keeps every entry. The flush then doesn't list
-   * the stored metadata to choose what to evict, which reads every stored
-   * entry.
-   */
-  function getSizesWhenAllFitByteBudget(
-    keys: ReadonlySet<string>,
-    getSizeBytes: (key: string) => number | undefined,
-    maxBytes: number,
-  ): Map<string, number> | null {
-    const sizes = new Map<string, number>();
-    let totalBytes = 0;
-    for (const key of keys) {
-      const sizeBytes = getSizeBytes(key);
-      if (sizeBytes === undefined) return null;
-      totalBytes += sizeBytes;
-      if (totalBytes > maxBytes) return null;
-      sizes.set(key, sizeBytes);
-    }
-    return sizes;
   }
 
   /** The keys of this store's entries of `kind` that hold offline work */

@@ -1,7 +1,7 @@
 import { createLoggerStore } from '@ls-stack/utils/testUtils';
 import { renderHook } from '@testing-library/react';
 import { act } from 'react';
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { estimateManagedAsyncStorageEntrySizeBytes } from '../../../src/persistentStorage/asyncStorageAdapter';
 import { getDefaultMaxBytesForScope } from '../../../src/persistentStorage/persistentStorageDefaults';
 import { advanceTime, range } from '../../utils/genericTestUtils';
@@ -11,6 +11,7 @@ import {
   startIndexedDbPersistentStorageOperationCapture,
 } from '../../utils/indexedDbPersistentStorageOptimizationTestUtils';
 import { createIndexedDbPersistentStorageTestStore } from '../../utils/indexedDbPersistentStorageTestStore';
+import { stripTimelineDurations } from './listQueryShared';
 import {
   createCollectionEnv,
   createDocumentEnv,
@@ -821,10 +822,72 @@ describe('indexeddb async storage efficiency: collection', () => {
     `);
     expect(mutationOperations).toMatchInlineSnapshot(`
       ""
-      1.002s | 🔎 entries.byScopeLastAccessAt scope=["sess1","col-mutation-flow","collection.item"] order=lru-desc -> ["\\"1"]
-      1.048s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","col-mutation-flow","collection.item"] put=["\\"1"] delete=[] touch=[] static-policy
+      1.045s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","col-mutation-flow","collection.item"] put=["\\"1"] delete=[] touch=[] static-policy
       ""
     `);
+  });
+
+  test('later collection saves skip listing the stored entries until one of them can have expired', async () => {
+    const storeName = 'col-save-listing';
+    const sessionKey = 'sess1';
+    const mockAdapter = createIndexedDbPersistentStorageTestStore();
+    const collectionScope = mockAdapter.scope(storeName, sessionKey);
+
+    // A previous visit cached two users; only user 1 is used in this visit
+    collectionScope.collection.seedItem('1', {
+      value: { id: '1', name: 'Cached user 1' },
+    });
+    collectionScope.collection.seedItem('2', {
+      value: { id: '2', name: 'Cached user 2' },
+    });
+
+    const env = createCollectionEnv({ storeName, sessionKey });
+    await settleStartupBackgroundScan(mockAdapter);
+    const hydratedHook = renderHook(() =>
+      env.apiStore.useItem('1', { disableRefetchOnMount: true }),
+    );
+    await flushInvalidationPersistence(0);
+
+    // The first save listed the stored entries, which reads every one of them
+    // in IndexedDB. With their sizes known, within the byte budget and none
+    // close to the max age, a later save only writes the edited user
+    const editCapture =
+      startIndexedDbPersistentStorageOperationCapture(mockAdapter);
+    act(() => {
+      env.apiStore.updateItemState('1', (draft) => {
+        draft.value.name = 'Edited user 1';
+      });
+    });
+    await flushInvalidationPersistence();
+    expect(stripTimelineDurations(editCapture.finish().timelineString))
+      .toMatchInlineSnapshot(`
+      ""
+      | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","col-save-listing","collection.item"] put=["\\"1"] delete=[] touch=[] static-policy
+      ""
+    `);
+
+    // 15 days later, the unused user 2 is past the max age: the save lists
+    // the stored entries again and expires it
+    vi.setSystemTime(Date.now() + 15 * 24 * 60 * 60 * 1000);
+    const expiryCapture =
+      startIndexedDbPersistentStorageOperationCapture(mockAdapter);
+    act(() => {
+      env.apiStore.updateItemState('1', (draft) => {
+        draft.value.name = 'Edited user 1 again';
+      });
+    });
+    await flushInvalidationPersistence();
+    expect(stripTimelineDurations(expiryCapture.finish().timelineString))
+      .toMatchInlineSnapshot(`
+        ""
+        | 🔎 entries.byScopeLastAccessAt scope=["sess1","col-save-listing","collection.item"] order=lru-desc -> ["\\"2", "\\"1"]
+        | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","col-save-listing","collection.item"] put=["\\"1"] delete=["\\"2"] touch=[] static-policy
+        ""
+      `);
+
+    hydratedHook.unmount();
+    env.apiStore.dispose();
+    await settleIndexedDbStorage();
   });
 
   test('updating a hydrated collection item recreates a persisted row deleted after hydration without rereading cached entries', async () => {
@@ -881,7 +944,7 @@ describe('indexeddb async storage efficiency: collection', () => {
         storeName,
       }),
     ).toMatchInlineSnapshot(`
-      a: 1735689617008
+      a: 1735689617006
 
       d:
         value: { id: '1', name: 'Edited after delete' }
@@ -892,8 +955,7 @@ describe('indexeddb async storage efficiency: collection', () => {
     `);
     expect(mutationOperations).toMatchInlineSnapshot(`
       ""
-      1.001s | 🔎 entries.byScopeLastAccessAt scope=["sess1","col-mutation-retry-after-delete","collection.item"] order=lru-desc -> []
-      1.047s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","col-mutation-retry-after-delete","collection.item"] put=["\\"1"] delete=[] touch=[] static-policy
+      1.045s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","col-mutation-retry-after-delete","collection.item"] put=["\\"1"] delete=[] touch=[] static-policy
       ""
     `);
   });
@@ -964,7 +1026,7 @@ describe('indexeddb async storage efficiency: collection', () => {
         storeName,
       }),
     ).toMatchInlineSnapshot(`
-      a: 1735689617008
+      a: 1735689617006
 
       d:
         value: { id: '1', name: 'Edited during write' }
@@ -975,8 +1037,7 @@ describe('indexeddb async storage efficiency: collection', () => {
     `);
     expect(mutationOperations).toMatchInlineSnapshot(`
       ""
-      1.001s | 🔎 entries.byScopeLastAccessAt scope=["sess1","col-mutation-retry-during-write","collection.item"] order=lru-desc -> []
-      1.047s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","col-mutation-retry-during-write","collection.item"] put=["\\"1"] delete=[] touch=[] static-policy
+      1.045s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","col-mutation-retry-during-write","collection.item"] put=["\\"1"] delete=[] touch=[] static-policy
       ""
     `);
   }, 5000);
@@ -1010,7 +1071,6 @@ describe('indexeddb async storage efficiency: collection', () => {
     ).toMatchInlineSnapshot(`['2']`);
     expect(deleteOperations).toMatchInlineSnapshot(`
       ""
-      1s | 🔎 entries.byScopeLastAccessAt scope=["sess1","col-delete-flow","collection.item"] order=lru-desc -> ["\\"2", "\\"1"]
       1.04s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","col-delete-flow","collection.item"] put=[] delete=["\\"1"] touch=[] static-policy
       ""
     `);
@@ -1085,8 +1145,7 @@ describe('indexeddb async storage efficiency: collection', () => {
     `);
     expect(refetchOperations).toMatchInlineSnapshot(`
       ""
-      1.812s | 🔎 entries.byScopeLastAccessAt scope=["sess-invalidation-flow","col-invalidation-flow","collection.item"] order=lru-desc -> ["\\"1"]
-      1.858s | ✍️ tx(entries, namespacePolicies).commit scope=["sess-invalidation-flow","col-invalidation-flow","collection.item"] put=["\\"1"] delete=[] touch=[] static-policy
+      1.855s | ✍️ tx(entries, namespacePolicies).commit scope=["sess-invalidation-flow","col-invalidation-flow","collection.item"] put=["\\"1"] delete=[] touch=[] static-policy
       ""
     `);
   });
@@ -1245,7 +1304,6 @@ describe('indexeddb async storage efficiency: collection', () => {
     `);
     expect(secondRefetchOperations).toMatchInlineSnapshot(`
       ""
-      1.81s | 🔎 entries.byScopeLastAccessAt scope=["sess1","col-coalesced-invalidations","collection.item"] order=lru-desc -> ["\\"1"]
       1.85s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","col-coalesced-invalidations","collection.item"] put=["\\"1"] delete=[] touch=[] static-policy
       ""
     `);
