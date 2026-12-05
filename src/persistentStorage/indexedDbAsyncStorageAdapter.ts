@@ -22,6 +22,7 @@ import {
   normalizeStaticPolicy,
   parsePersistedAsyncNamespaceKind,
   parseAsyncStorageRecordKey,
+  parseProtectedRef,
   serializeProtectedRef,
 } from './asyncStorageShared';
 import { serializeJsonForStorage } from './persistenceUtils';
@@ -1796,12 +1797,37 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
     });
   }
 
+  /**
+   * Makes the entries of `protectedKeys` the only offline-protected entries of
+   * the session. The currently protected entries are listed by key through the
+   * `byScopeOfflineProtected` index, and only the entries whose protection
+   * changes are read and written, so the cost doesn't grow with the number of
+   * cached entries, whose values are expensive to deserialize.
+   */
   async syncSessionProtectedKeys(
     sessionKey: string,
     protectedKeys: Iterable<string>,
   ): Promise<void> {
     return this.#withConnection(async (database) => {
       const nextProtectedKeys = new Set(protectedKeys);
+      const entryKeysToProtectByScopeId = new Map<string, Set<string>>();
+      for (const ref of nextProtectedKeys) {
+        const parsedRef = parseProtectedRef(ref);
+        if (parsedRef === null || parsedRef.sessionKey !== sessionKey) continue;
+
+        const scopeId = createScopeId(
+          parsedRef.sessionKey,
+          parsedRef.storeName,
+          parsedRef.kind,
+        );
+        const entryKeys = entryKeysToProtectByScopeId.get(scopeId);
+        if (entryKeys) {
+          entryKeys.add(parsedRef.key);
+        } else {
+          entryKeysToProtectByScopeId.set(scopeId, new Set([parsedRef.key]));
+        }
+      }
+
       const transaction = database.transaction(
         [INDEXED_DB_ENTRY_STORE, INDEXED_DB_NAMESPACE_POLICY_STORE],
         'readwrite',
@@ -1812,33 +1838,68 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
         INDEXED_DB_NAMESPACE_POLICY_STORE,
       );
 
+      // Unawaited, so each request reports its own progress.
+      const setProtection = (
+        scope: AsyncStorageNamespaceScope,
+        entryKey: string,
+        shouldProtect: boolean,
+      ) => {
+        const primaryKey = createEntryPrimaryKey(scope, entryKey);
+        const request = store.get(primaryKey);
+        request.onsuccess = () => {
+          watch.progressed();
+          const record: unknown = request.result;
+          if (!isValidEntryRecord(record)) return;
+
+          const entryRecord = toEntryRecordValue(record);
+          if ((entryRecord.o === 1) === shouldProtect) return;
+
+          store.put(
+            {
+              ...entryRecord,
+              o: shouldProtect ? 1 : undefined,
+            } satisfies IndexedDbEntryRecord,
+            primaryKey,
+          ).onsuccess = watch.progressed;
+        };
+      };
+
       await iterateCursor(
         watch,
-        policyStore.index('bySession').openCursor(IDBKeyRange.only(sessionKey)),
+        policyStore
+          .index('bySession')
+          .openKeyCursor(IDBKeyRange.only(sessionKey)),
         async (scopeCursor) => {
           const scope = getScopeFromPrimaryKey(scopeCursor.primaryKey);
           if (scope === null) return;
 
+          const entryKeysToProtect =
+            entryKeysToProtectByScopeId.get(
+              createScopeId(scope.sessionKey, scope.storeName, scope.kind),
+            ) ?? new Set<string>();
+          const protectedEntryKeys = new Set<string>();
+
           await iterateCursor(
             watch,
-            store.openCursor(createScopeKeyRange(scope)),
+            store
+              .index('byScopeOfflineProtected')
+              .openKeyCursor(createScopeOfflineProtectedRange(scope)),
             (cursor) => {
-              const record = cursor.value;
               const entryKey = getEntryKeyFromPrimaryKey(cursor.primaryKey);
-              if (!isValidEntryRecord(record) || entryKey === null) return;
-              const entryRecord = toEntryRecordValue(record);
-
-              const ref = serializeProtectedRef({ ...scope, key: entryKey });
-              const shouldProtect = nextProtectedKeys.has(ref);
-              if ((entryRecord.o === 1) === shouldProtect) return;
-
-              const nextRecord = {
-                ...entryRecord,
-                ...(shouldProtect ? { o: 1 as const } : { o: undefined }),
-              } satisfies IndexedDbEntryRecord;
-              cursor.update(nextRecord);
+              if (entryKey !== null) protectedEntryKeys.add(entryKey);
             },
           );
+
+          for (const entryKey of protectedEntryKeys) {
+            if (!entryKeysToProtect.has(entryKey)) {
+              setProtection(scope, entryKey, false);
+            }
+          }
+          for (const entryKey of entryKeysToProtect) {
+            if (!protectedEntryKeys.has(entryKey)) {
+              setProtection(scope, entryKey, true);
+            }
+          }
         },
       );
       await transactionDone(transaction, watch);
