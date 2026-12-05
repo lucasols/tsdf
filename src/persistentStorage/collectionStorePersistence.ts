@@ -530,6 +530,8 @@ export function setupCollectionPersistence<
   function rememberHydratedItem(
     itemKey: string,
     persisted: PersistedCollectionItemData<unknown>,
+    // The size the entry was stored with, when the adapter keeps it
+    storedSizeBytes?: number,
   ): void {
     hydratedPersistedKeys.add(itemKey);
     syncHydrationMissCache.clear(itemKey);
@@ -543,11 +545,12 @@ export function setupCollectionPersistence<
     } else {
       persistedSizeBytesByKey.set(
         itemKey,
-        estimateAsyncEntrySizeBytes({
-          itemKey,
-          lastAccessAt: Date.now(),
-          value: persisted,
-        }),
+        storedSizeBytes ??
+          estimateAsyncEntrySizeBytes({
+            itemKey,
+            lastAccessAt: Date.now(),
+            value: persisted,
+          }),
       );
     }
     knownPersistedKeys?.add(itemKey);
@@ -728,6 +731,7 @@ export function setupCollectionPersistence<
     cached: PersistedCollectionItemData<ItemState | StorageState> | null,
     currentGeneration: number,
     toMaterialize: Parameters<typeof materializeHydratedItems>[0],
+    storedSizeBytes?: number,
   ): boolean {
     if (currentGeneration !== generation || !storeRef) {
       return false;
@@ -760,7 +764,7 @@ export function setupCollectionPersistence<
       return false;
     }
 
-    rememberHydratedItem(itemKey, cached);
+    rememberHydratedItem(itemKey, cached, storedSizeBytes);
 
     if (storeRef.state[itemKey] !== undefined) {
       return storeRef.state[itemKey] !== null;
@@ -872,19 +876,21 @@ export function setupCollectionPersistence<
     if (batchKeys.length > 0) {
       const currentGeneration = generation;
       const batchPromise = namespace
-        .loadMany(batchKeys, { touch: 'coarse' })
+        .loadManyWithSizes(batchKeys, { touch: 'coarse' })
         .then((cachedEntries) => {
           const resolved = new Map<string, boolean>();
           const toMaterialize: Parameters<typeof materializeHydratedItems>[0] =
             [];
           for (const [index, itemKey] of batchKeys.entries()) {
+            const cachedEntry = cachedEntries[index] ?? null;
             resolved.set(
               itemKey,
               resolveAsyncPreloadedItem(
                 itemKey,
-                cachedEntries[index] ?? null,
+                cachedEntry?.data ?? null,
                 currentGeneration,
                 toMaterialize,
+                cachedEntry?.sizeBytes,
               ),
             );
           }
