@@ -1,6 +1,7 @@
 /* fast-lint-disable no-reexport -- keeps async adapters tree-shakable from the local-sync adapter module */
 import {
   addManagedLocalStorageMutationListener,
+  applyManagedLocalStorageNamespaceChanges,
   clearManagedLocalStorageManifest,
   clearManagedLocalStorageSession,
   directManagedLocalStorageIo,
@@ -21,12 +22,14 @@ import {
   runManagedLocalStorageMaintenance,
   syncManagedLocalStorageSessionProtection,
   touchManagedLocalStorageNamespacePayload,
+  touchManagedLocalStorageNamespacePayloads,
   touchManagedLocalStorageSinglePayload,
   setManagedLocalStorageItemWithQuotaRecovery,
   unregisterManagedLocalStorageMaintenanceCallback,
   upsertManagedLocalStorageNamespaceEntry,
   upsertManagedLocalStorageSingleEntry,
   type ManagedLocalStorageIo,
+  type ManagedLocalStorageNamespaceUpsert,
   type ManagedLocalStorageNamespaceRemovalCandidate,
   type ManagedLocalStorageNamespaceRemovalResult,
 } from './localStorageMetadata';
@@ -419,6 +422,16 @@ type LocalPersistentStorage = {
   ): string;
   touchSingleEntry(payloadKey: string): boolean;
   touchNamespaceEntry(payloadKey: string, namespacePrefix: string): boolean;
+  touchNamespaceEntries(
+    payloadKeys: readonly string[],
+    namespacePrefix: string,
+  ): string[];
+  applyNamespaceChanges(
+    namespacePrefix: string,
+    removes: readonly string[],
+    upserts: readonly ManagedLocalStorageNamespaceUpsert[],
+    touches: readonly string[],
+  ): string[];
   removeNamespaceEntriesIfUnchanged(
     storagePrefix: string,
     candidates: ManagedLocalStorageNamespaceRemovalCandidate[],
@@ -574,6 +587,30 @@ export const localPersistentStorage: LocalPersistentStorage = {
     return touchManagedLocalStorageNamespacePayload(
       payloadKey,
       namespacePrefix,
+      getManagedLocalStorageIoWithWarning(),
+    );
+  },
+  touchNamespaceEntries(
+    payloadKeys: readonly string[],
+    namespacePrefix: string,
+  ): string[] {
+    return touchManagedLocalStorageNamespacePayloads(
+      payloadKeys,
+      namespacePrefix,
+      getManagedLocalStorageIoWithWarning(),
+    );
+  },
+  applyNamespaceChanges(
+    namespacePrefix: string,
+    removes: readonly string[],
+    upserts: readonly ManagedLocalStorageNamespaceUpsert[],
+    touches: readonly string[],
+  ): string[] {
+    return applyManagedLocalStorageNamespaceChanges(
+      namespacePrefix,
+      removes,
+      upserts,
+      touches,
       getManagedLocalStorageIoWithWarning(),
     );
   },

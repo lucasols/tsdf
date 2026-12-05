@@ -24,6 +24,7 @@ import {
   resetManagedLocalStorageState,
   setManagedLocalStorageEntryOfflineProtected,
   takePendingQuotaWritesDisabledError,
+  type ManagedLocalStorageNamespaceUpsert,
 } from './localStorageMetadata';
 import { getSessionProtectedKeysSnapshot } from './offline/sessionProtectionRegistry';
 import type { OfflineSessionConfig } from './offline/types';
@@ -527,26 +528,6 @@ export function scheduleLocalStorageRemoval(
   });
 }
 
-function refreshLocalStorageTimestampUnlocked(
-  key: string,
-  options: LocalStorageMetadataOptions,
-): void {
-  const now = Date.now();
-  if (shouldThrottleLocalStorageTouch(key, now)) return;
-
-  const touched =
-    options.metadata === 'single'
-      ? localPersistentStorage.touchSingleEntry(key)
-      : localPersistentStorage.touchNamespaceEntry(
-          key,
-          options.namespacePrefix,
-        );
-
-  if (touched) {
-    recordLocalStorageTouch(key, now);
-  }
-}
-
 type LocalStorageValueCodec<T> = {
   serialize(data: T): CompactLocalStorageEntryValue;
   deserialize(data: CompactLocalStorageEntryValue): T | null;
@@ -826,9 +807,7 @@ export function createPersistentStorageHandle<T>(
         return null;
       }
 
-      scheduleIdleCleanup(() =>
-        refreshLocalStorageTimestamp(key, { metadata: 'single' }),
-      );
+      refreshLocalStorageTimestamp(key, { metadata: 'single' });
       if (import.meta.env.DEV) {
         logPersistentStorageOperation(
           withPersistentStorageDebugKey(debugContext, key),
@@ -1438,13 +1417,13 @@ export function createPersistentStorageNamespaceHandle<
       );
 
       await runLocalStorageMutation(() => {
-        for (const entryKey of args.removes ?? []) {
-          localPersistentStorage.remove(`${prefix}${entryKey}`, {
-            metadata: 'namespace',
-            namespacePrefix: prefix,
-          });
+        const removes = args.removes ?? [];
+        for (const entryKey of removes) {
+          localPersistentStorage.remove(`${prefix}${entryKey}`);
         }
 
+        const upsertedKeys = new Set<string>();
+        const manifestUpserts: ManagedLocalStorageNamespaceUpsert[] = [];
         for (const upsert of args.upserts ?? []) {
           const key = `${prefix}${upsert.key}`;
           const timestamp = touchTimestamps.get(upsert.key) ?? now;
@@ -1454,8 +1433,8 @@ export function createPersistentStorageNamespaceHandle<
           );
 
           const { sizeBytes } = localPersistentStorage.write(key, entry);
-          localPersistentStorage.upsertNamespaceEntry({
-            storagePrefix: prefix,
+          upsertedKeys.add(upsert.key);
+          manifestUpserts.push({
             entryKey: upsert.key,
             lastAccessAt: timestamp,
             sizeBytes,
@@ -1467,20 +1446,30 @@ export function createPersistentStorageNamespaceHandle<
                 currentMeta,
               ),
           });
-          recordLocalStorageTouch(key, timestamp);
         }
 
-        for (const touch of args.touches ?? []) {
-          if ((args.upserts ?? []).some((upsert) => upsert.key === touch.key)) {
-            continue;
-          }
+        // One manifest read and write for the whole commit: per-entry
+        // updates reparse and rewrite the whole manifest for every item
+        const touchedKeys = localPersistentStorage.applyNamespaceChanges(
+          prefix,
+          removes,
+          manifestUpserts,
+          (args.touches ?? [])
+            .map((touch) => touch.key)
+            .filter((entryKey) => !upsertedKeys.has(entryKey)),
+        );
 
-          const key = `${prefix}${touch.key}`;
-          if (!localPersistentStorage.touchNamespaceEntry(key, prefix)) {
-            continue;
-          }
-
-          recordLocalStorageTouch(key, touch.lastAccessAt ?? now);
+        for (const upsert of manifestUpserts) {
+          recordLocalStorageTouch(
+            `${prefix}${upsert.entryKey}`,
+            upsert.lastAccessAt,
+          );
+        }
+        for (const entryKey of touchedKeys) {
+          recordLocalStorageTouch(
+            `${prefix}${entryKey}`,
+            touchTimestamps.get(entryKey) ?? now,
+          );
         }
       });
       // A write dropped without throwing (writes disabled by another one while
@@ -1777,12 +1766,10 @@ export function createPersistentStorageNamespaceHandle<
         return null;
       }
 
-      scheduleIdleCleanup(() =>
-        refreshLocalStorageTimestamp(key, {
-          metadata: 'namespace',
-          namespacePrefix: prefix,
-        }),
-      );
+      refreshLocalStorageTimestamp(key, {
+        metadata: 'namespace',
+        namespacePrefix: prefix,
+      });
 
       if (import.meta.env.DEV) {
         logPersistentStorageOperation(
@@ -2685,17 +2672,66 @@ export async function clearAllSessionStorage(
   ]);
 }
 
+/** Touches requested since the last flush, keyed by payload key. */
+let pendingLocalStorageTouches = new Map<string, LocalStorageMetadataOptions>();
+let cancelPendingLocalStorageTouchFlush: (() => void) | null = null;
+
 /**
  * Refreshes the timestamp of a localStorage cache entry to track last access time.
  * Used by store persistence setup functions after successful sync reads.
+ *
+ * Touches are collected and written in one idle task, with one manifest write
+ * per namespace: hydration reads many entries at once, and writing the
+ * manifest once per entry made it quadratic.
  */
 export function refreshLocalStorageTimestamp(
   key: string,
   options: LocalStorageMetadataOptions,
 ): void {
-  void localPersistentStorage.runLocked(() => {
-    refreshLocalStorageTimestampUnlocked(key, options);
-  });
+  pendingLocalStorageTouches.set(key, options);
+  cancelPendingLocalStorageTouchFlush ??= scheduleIdleCleanup(
+    flushPendingLocalStorageTouches,
+  );
+}
+
+function flushPendingLocalStorageTouches(): void {
+  cancelPendingLocalStorageTouchFlush = null;
+  const touches = pendingLocalStorageTouches;
+  pendingLocalStorageTouches = new Map();
+
+  void localPersistentStorage
+    .runLocked(() => {
+      const now = Date.now();
+      const namespaceTouches = new Map<string, string[]>();
+
+      for (const [key, options] of touches) {
+        if (shouldThrottleLocalStorageTouch(key, now)) continue;
+
+        if (options.metadata === 'single') {
+          if (localPersistentStorage.touchSingleEntry(key)) {
+            recordLocalStorageTouch(key, now);
+          }
+          continue;
+        }
+
+        const keys = namespaceTouches.get(options.namespacePrefix);
+        if (keys) {
+          keys.push(key);
+        } else {
+          namespaceTouches.set(options.namespacePrefix, [key]);
+        }
+      }
+
+      for (const [namespacePrefix, keys] of namespaceTouches) {
+        for (const key of localPersistentStorage.touchNamespaceEntries(
+          keys,
+          namespacePrefix,
+        )) {
+          recordLocalStorageTouch(key, now);
+        }
+      }
+    })
+    .catch(handleManagedLocalStorageBackgroundError);
 }
 
 /**
@@ -2724,6 +2760,9 @@ export function resetExpirationScanTracking(): void {
   storesWithHandledLocalStorageLeftovers = new Set<string>();
   localStorageExpirationScanScheduled = false;
   localStorageTouchTimestamps = new Map<string, number>();
+  cancelPendingLocalStorageTouchFlush?.();
+  cancelPendingLocalStorageTouchFlush = null;
+  pendingLocalStorageTouches = new Map();
   resetManagedLocalStorageState();
 }
 

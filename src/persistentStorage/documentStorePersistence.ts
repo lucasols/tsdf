@@ -176,9 +176,7 @@ export function setupDocumentPersistence<
     }
 
     syncHydrationMissKnown = false;
-    scheduleIdleCleanup(() =>
-      refreshLocalStorageTimestamp(key, { metadata: 'single' }),
-    );
+    refreshLocalStorageTimestamp(key, { metadata: 'single' });
 
     return validated;
   }
