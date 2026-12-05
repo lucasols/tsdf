@@ -261,7 +261,7 @@ describe('indexeddb persistent storage adapter', () => {
     adapter.resetForTests?.();
   });
 
-  test('syncing the protected keys visits only the protected entries, not every cached entry', async () => {
+  test('syncing the protected keys reads only the entries whose protection changes, not every cached entry', async () => {
     const { adapter } = createIndexedDbPersistentStorageForTests({
       databaseName: `tsdf-idb-protected-sync-${Math.random().toString(36).slice(2, 10)}`,
     });
@@ -287,29 +287,46 @@ describe('indexeddb persistent storage adapter', () => {
 
     // The sync runs on every load with pending offline work. Reading every
     // cached entry (and deserializing its value) to compare keys made it one of
-    // the most expensive startup steps for large caches.
-    const cursorContinue = vi.spyOn(IDBCursor.prototype, 'continue');
-    const entryGet = vi.spyOn(IDBObjectStore.prototype, 'get');
+    // the most expensive startup steps for large caches. Counts the entry
+    // values read: steps of value cursors plus direct reads.
+    async function countEntryValueReads(
+      protectedKeys: string[],
+      previousProtectedKeys: string[],
+    ) {
+      const valueCursorSteps = vi.spyOn(
+        IDBCursorWithValue.prototype,
+        'continue',
+      );
+      const directReads = vi.spyOn(IDBObjectStore.prototype, 'get');
+      await adapter.syncSessionProtectedKeys(
+        'sess1',
+        protectedKeys,
+        previousProtectedKeys,
+      );
+      const count =
+        valueCursorSteps.mock.calls.length + directReads.mock.calls.length;
+      valueCursorSteps.mockRestore();
+      directReads.mockRestore();
+      return count;
+    }
 
-    // `item-1` is no longer protected, `item-2` stays, `item-3` becomes protected
-    await adapter.syncSessionProtectedKeys(
-      'sess1',
+    // A new page load: the previous set is empty, but the stored protection
+    // already matches, so no entry value is read
+    const sameProtectedSet = await countEntryValueReads(
+      [ref('item-1'), ref('item-2')],
+      [],
+    );
+
+    // `item-1` is no longer protected, `item-2` stays, `item-3` becomes
+    // protected: only `item-1` and `item-3` are read, to rewrite them
+    const changedProtectedSet = await countEntryValueReads(
       [ref('item-2'), ref('item-3')],
       [ref('item-1'), ref('item-2')],
     );
 
-    const visited = {
-      cursorSteps: cursorContinue.mock.calls.length,
-      directReads: entryGet.mock.calls.length,
-    };
-    cursorContinue.mockRestore();
-    entryGet.mockRestore();
-
-    // One cursor step for the session's scope and two for the entries that
-    // were protected, plus a direct read of each entry of the new set
-    expect(visited).toMatchInlineSnapshot(`
-      cursorSteps: 3
-      directReads: 2
+    expect({ changedProtectedSet, sameProtectedSet }).toMatchInlineSnapshot(`
+      changedProtectedSet: 2
+      sameProtectedSet: 0
     `);
     expect(
       [...(await adapter.readProtectedStorageKeys('sess1'))].sort(),
