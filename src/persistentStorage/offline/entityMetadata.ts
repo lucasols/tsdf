@@ -109,6 +109,9 @@ export function hasPendingOfflineSync(
   entitiesByKey: ReadonlyMap<string, GlobalOfflineEntity>,
   entityKeys: readonly string[],
 ): boolean {
+  // the common case, it skips checking every item of large queries
+  if (entitiesByKey.size === 0) return false;
+
   for (const entityKey of entityKeys) {
     if (getIsPendingOfflineSync(entitiesByKey.get(entityKey))) {
       return true;
