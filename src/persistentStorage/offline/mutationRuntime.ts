@@ -88,7 +88,8 @@ export type PreparedOfflineMutation = {
   markUploadsFailed: () => Promise<void>;
   /**
    * Also releases the dependency uploads the direct request consumed, which
-   * excludes the refused optional ones
+   * excludes the refused optional ones. A failure here does not fail the
+   * mutation, which the server already applied.
    */
   handleDirectSuccess: () => Promise<void>;
   /**
@@ -188,7 +189,10 @@ export async function runHybridOfflineMutation<
         refusedUploadErrorsById,
       ),
     );
-    await prepared.handleDirectSuccess();
+    // The server applied the mutation, so a failure of the cleanup after it
+    // must not fail it (or queue it again): the caller would roll back a
+    // change that was saved, and a retry would send it twice.
+    await prepared.handleDirectSuccess().catch(() => {});
     return { kind: 'online', data };
   } catch (error) {
     const shouldQueue =

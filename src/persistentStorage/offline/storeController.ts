@@ -966,9 +966,9 @@ export function createOfflineStoreController<
     currentSessionKey: string,
   ): Promise<void> {
     const current = ensureActiveSession();
-    if (!current || current.sessionKey !== currentSessionKey) {
-      throw new OfflineSessionUnavailableError();
-    }
+    // The app cleared or switched the session while the request ran: the
+    // offline status to clear was the one of that session
+    if (!current || current.sessionKey !== currentSessionKey) return;
 
     const status = current.session.getStatus();
     if (!status.network.active && !status.outage.active) return;
@@ -6215,9 +6215,9 @@ export function createOfflineStoreController<
               );
               // The app switched to another session while the uploads were
               // sent: the request is not sent from the new session. Thrown
-              // here, the run fails with this error (`classifyError` rejects
-              // for a session that is no longer active), nothing is queued
-              // and the uploads stay staged in their session.
+              // here, the run fails with this error (`classifyError` does not
+              // queue for a session that is no longer active), nothing is
+              // queued and the uploads stay staged in their session.
               if (!isSessionStillActive(current)) {
                 throw new OfflineSessionUnavailableError();
               }
@@ -6270,6 +6270,17 @@ export function createOfflineStoreController<
         await clearOfflineStatusOnSuccess(prepared.currentSessionKey);
       },
       classifyError: async (error, uploadId) => {
+        // The app cleared or switched the session while the request ran (e.g.
+        // a logout after the server rejected its token): it fails with its
+        // own error, and is not queued in a session that is no longer active.
+        // A failed upload means the request was never sent, so the session
+        // change is the cause there and `classifyDirectFailure` reports it.
+        if (
+          uploadId === undefined &&
+          ensureActiveSession()?.sessionKey !== prepared.currentSessionKey
+        ) {
+          return false;
+        }
         const { activeCause } = await classifyDirectFailure(error, uploadId);
         return activeCause && activeCause !== 'overtaken'
           ? isMutationQueueingAllowed(activeCause)
