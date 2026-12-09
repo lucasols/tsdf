@@ -177,6 +177,7 @@ export function createListQueryStoreTestEnv<
     getItemsBatchKey,
     disableFetchItemFn,
     optimisticListUpdates,
+    invalidateDroppedItems,
     partialResources,
     derivedQueries,
     offsetPagination,
@@ -226,6 +227,15 @@ export function createListQueryStoreTestEnv<
     /** Optional function to group batch fetches by key */
     getItemsBatchKey?: (payload: string) => string | false;
     disableFetchItemFn?: boolean;
+    /**
+     * What `fetchListFn` returns as `invalidateDroppedItems`: `true` for every
+     * query, or the value the function gives for each query.
+     */
+    invalidateDroppedItems?:
+      | true
+      | ((
+          query: ListQueryParams,
+        ) => boolean | ((item: TRow, payload: string) => boolean));
     optimisticListUpdates?: Parameters<
       typeof createListQueryStore<TRow, ListQueryParams, ListQueryItemPayload>
     >[0]['optimisticListUpdates'];
@@ -366,7 +376,7 @@ export function createListQueryStoreTestEnv<
     : persistentStorageWithResolvedAdapter;
 
   async function fetchFromServer(
-    { tableId, filters }: ListQueryParams,
+    query: ListQueryParams,
     offset: number | undefined,
     limit: number,
     signal: AbortSignal,
@@ -374,8 +384,8 @@ export function createListQueryStoreTestEnv<
   ) {
     const result = await serverTable.list(
       {
-        tableId,
-        filters,
+        tableId: query.tableId,
+        filters: query.filters,
         fields: partialResources ? fields : undefined,
         offset,
         limit,
@@ -389,6 +399,10 @@ export function createListQueryStoreTestEnv<
         data,
       })),
       hasMore: result.hasMore,
+      invalidateDroppedItems:
+        typeof invalidateDroppedItems === 'function'
+          ? invalidateDroppedItems(query)
+          : invalidateDroppedItems,
     };
   }
 

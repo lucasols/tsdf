@@ -38,9 +38,9 @@ function applyFetchedItems<
   getItemKey: (params: ItemPayload) => string,
   partialResources: PartialResourcesConfig<ItemState> | undefined,
   appendToExisting: boolean,
-) {
+): Set<string> | undefined {
   const query = draft.queries[queryKey];
-  if (!query) return;
+  if (!query) return undefined;
 
   query.status = 'success';
   query.wasLoaded = true;
@@ -103,6 +103,8 @@ function applyFetchedItems<
       };
     }
   }
+
+  return existingItemKeys;
 }
 
 export async function executeQueryFetch<
@@ -121,6 +123,12 @@ export async function executeQueryFetch<
   errorNormalizer: (exception: Error) => StoreError,
   getItemKey: (params: ItemPayload) => string,
   updateItemSchedulerTiming: (itemKey: string, startTime: number) => void,
+  /**
+   * Receives the items that were in a query and are missing from a response
+   * that has the complete list and sets `invalidateDroppedItems`: they changed
+   * on the server, so their cached data is stale.
+   */
+  onItemsDropped: ((queryKey: string, itemKeys: string[]) => void) | undefined,
   partialResources?: PartialResourcesConfig<ItemState>,
   offsetPagination?: OffsetPaginationConfig,
   offlineController?: OfflineAwareFetchController | null,
@@ -209,6 +217,10 @@ export async function executeQueryFetch<
 
         let allItems: FetchListFnReturn<ItemState, ItemPayload>['items'];
         let hasMore: boolean;
+        let invalidateDroppedItems: FetchListFnReturn<
+          ItemState,
+          ItemPayload
+        >['invalidateDroppedItems'];
 
         if (useChunkedInvalidation) {
           // Split into multiple parallel chunk requests
@@ -258,6 +270,13 @@ export async function executeQueryFetch<
           allItems = successResults.flatMap((r) => r.items);
           const lastChunk = successResults[successResults.length - 1];
           hasMore = lastChunk ? lastChunk.hasMore : false;
+          // Every chunk has to ask for it; a predicate is taken from the
+          // first one
+          invalidateDroppedItems = successResults.every(
+            (r) => r.invalidateDroppedItems,
+          )
+            ? successResults[0]?.invalidateDroppedItems
+            : undefined;
         } else {
           const fetchResult = await runOfflineAwareFetch(
             offlineController,
@@ -277,6 +296,7 @@ export async function executeQueryFetch<
 
           allItems = result.items;
           hasMore = result.hasMore;
+          invalidateDroppedItems = result.invalidateDroppedItems;
         }
 
         if (fetchCtx.shouldAbort()) {
@@ -284,9 +304,21 @@ export async function executeQueryFetch<
           return;
         }
 
+        // Only a response with the complete list proves that a missing item
+        // left it: an item missing from a truncated result may just be past
+        // its end, and an appended page drops nothing.
+        const itemKeysBeforeFetch =
+          onItemsDropped &&
+          invalidateDroppedItems &&
+          !appendToExisting &&
+          !hasMore
+            ? store.state.queries[queryKey]?.items
+            : undefined;
+        let fetchedItemKeys: Set<string> | undefined;
+
         store.produceState(
           (draft) => {
-            applyFetchedItems(
+            fetchedItemKeys = applyFetchedItems(
               draft,
               queryKey,
               allItems,
@@ -305,6 +337,33 @@ export async function executeQueryFetch<
             getItemKey(itemPayload),
             fetchCtx.getStartTime(),
           );
+        }
+
+        if (
+          onItemsDropped &&
+          invalidateDroppedItems &&
+          itemKeysBeforeFetch &&
+          fetchedItemKeys
+        ) {
+          const fetchedKeys = fetchedItemKeys;
+          const shouldInvalidate = invalidateDroppedItems;
+          const { items: cachedItems, itemQueries } = store.state;
+          const droppedItemKeys = itemKeysBeforeFetch.filter((itemKey) => {
+            if (fetchedKeys.has(itemKey)) return false;
+            if (shouldInvalidate === true) return true;
+
+            // The predicate only sees the dropped items that are cached
+            const cachedItem = cachedItems[itemKey];
+            const itemQuery = itemQueries[itemKey];
+            return (
+              !!cachedItem &&
+              !!itemQuery &&
+              shouldInvalidate(cachedItem, itemQuery.payload)
+            );
+          });
+          if (droppedItemKeys.length > 0) {
+            onItemsDropped(queryKey, droppedItemKeys);
+          }
         }
 
         results.set(queryKey, true);

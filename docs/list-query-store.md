@@ -92,6 +92,10 @@ The `fetchListFn` must return:
 type FetchListFnReturn<ItemState, ItemPayload> = {
   items: { itemPayload: ItemPayload; data: ItemState }[];
   hasMore: boolean;
+  // opt-in, see "Items that leave a query" below
+  invalidateDroppedItems?:
+    | boolean
+    | ((item: ItemState, payload: ItemPayload) => boolean);
 };
 ```
 
@@ -166,6 +170,23 @@ Key points:
 - `itemQueries` stores per-item fetch metadata (for `fetchItemFn`)
 - `itemLoadedFields` / `itemFieldInvalidationFields` are used by [Partial Resources](./partial-resources.md)
 - Derived query results are hook-level computed views only; they are not stored in `queries`
+
+### Items that leave a query
+
+A list fetch writes only the items it returns. When a refetch returns the list without an item that was in the query, the item is removed from the query's `items`, but its cached data is left as it was: an item hook that trusts the cache (`disableRefetchOnMount`) keeps showing the old data.
+
+Return `invalidateDroppedItems` from `fetchListFn` to have the store invalidate those items when the response is the complete list (`hasMore: false`), so item hooks refetch them. Use `true` to invalidate every dropped item, or a function to choose from the cached data:
+
+```ts
+return {
+  items,
+  hasMore,
+  invalidateDroppedItems: true,
+  // or: invalidateDroppedItems: (user) => user.active,
+};
+```
+
+It is decided per response, so it can depend on the query, and it requires `fetchItemFn`. See [Invalidation](./invalidation.md#items-dropped-from-a-refetched-list) for the rules.
 
 ## Derived Queries
 

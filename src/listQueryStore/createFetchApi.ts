@@ -39,6 +39,7 @@ import {
   snapshotIsFullyLoaded,
 } from './itemFieldUtils';
 import {
+  type FetchListFnReturn,
   type FieldsInput,
   type ItemLoadedFields,
   type OffsetPaginationConfig,
@@ -77,12 +78,7 @@ export type NormalizedFetchListFn<
   offset: number,
   limit: number,
   options: { signal: AbortSignal; fields?: string[] },
-) => Promise<
-  MaybeTSDFResult<{
-    items: { itemPayload: ItemPayload; data: ItemState }[];
-    hasMore: boolean;
-  }>
->;
+) => Promise<MaybeTSDFResult<FetchListFnReturn<ItemState, ItemPayload>>>;
 
 type CreateFetchApiOptions<
   ItemState extends ValidStoreState,
@@ -158,6 +154,11 @@ type CreateFetchApiOptions<
     results: Map<string, boolean>;
     startedAt: number;
     duration: number;
+    /**
+     * Per query, the items a response with the complete list no longer has.
+     * See `onItemsDropped` in `executeQueryFetch`.
+     */
+    droppedItemKeys: Map<string, string[]> | undefined;
   }) => void;
   onItemFetchStart?: (
     requests: BatchRequest<ItemFetchData<ItemPayload>>[],
@@ -399,6 +400,7 @@ export function createFetchApi<
           fetchCtx: FetchContext,
         ): Promise<Map<string, boolean>> => {
           onQueryFetchStart?.(requests, fetchCtx.getStartTime());
+          let droppedItemKeys: Map<string, string[]> | undefined;
           const results = await executeQueryFetch(
             requests,
             fetchCtx,
@@ -407,6 +409,15 @@ export function createFetchApi<
             errorNormalizer,
             getItemKey,
             updateItemSchedulerTiming,
+            // Without a `fetchItemFn` a stale item can't be refetched
+            fetchItemFn
+              ? (droppedFromQueryKey, itemKeys) => {
+                  (droppedItemKeys ??= new Map()).set(
+                    droppedFromQueryKey,
+                    itemKeys,
+                  );
+                }
+              : undefined,
             partialResources,
             offsetPagination,
             offlineController,
@@ -416,6 +427,7 @@ export function createFetchApi<
             results,
             startedAt: fetchCtx.getStartTime(),
             duration: Date.now() - fetchCtx.getStartTime(),
+            droppedItemKeys,
           });
           return results;
         },

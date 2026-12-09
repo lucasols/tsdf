@@ -311,6 +311,11 @@ export class RequestScheduler<T> {
     }
   }
 
+  /** When the last fetch that included the request started, if there was one. */
+  getLastFetchStartTimeForRequest(requestId: string): number | undefined {
+    return this.#state.timing.lastFetchStartTimePerRequest.get(requestId);
+  }
+
   syncExternalFetchStart(requestIds: string[], startedAt: number): void {
     for (const requestId of requestIds) {
       // The mutation lock ignores the sibling fetch's confirmed snapshot, so

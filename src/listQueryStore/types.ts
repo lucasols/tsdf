@@ -210,6 +210,31 @@ export type FetchListFnReturn<
   items: FetchListFnReturnItem<ItemPayload, ItemState>[];
   /** Whether the query has another page available. */
   hasMore: boolean;
+  /**
+   * Invalidates the cached data of the items that were in the query and are
+   * missing from this response, when the response is the complete list
+   * (`hasMore: false`, and not a page appended by `loadMore`).
+   *
+   * A list response only writes the items it returns, so an item that left
+   * the list on the server (e.g. a deactivated user in a list of active
+   * users) keeps its old data, and item hooks with `disableRefetchOnMount`
+   * keep serving it as fresh. Use it for queries whose items are not
+   * invalidated in another way when they leave the list.
+   *
+   * - `true`: invalidates every item the response dropped.
+   * - A function: called only for the dropped items, with the cached item and
+   *   its payload, to invalidate just the ones it returns `true` for. Use it
+   *   when the cached data tells that an item already reflects the change,
+   *   e.g. `(user) => user.active` in a list of active users. With partial
+   *   resources the cached item may have only some of its fields.
+   *
+   * Requires `fetchItemFn`. See `docs/invalidation.md`.
+   *
+   * @default false
+   */
+  invalidateDroppedItems?:
+    | boolean
+    | ((item: ItemState, payload: ItemPayload) => boolean);
 };
 
 /** @internal */

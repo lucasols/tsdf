@@ -133,3 +133,60 @@ TSDF automatically invalidates data in these scenarios:
 - **Mutation success with `revalidateOnSuccess`**: Affected data is invalidated to fetch the server's actual state
 - **Window focus**: When `revalidateOnWindowFocus` is enabled, all data is invalidated with `lowPriority`
 - **Transport reconnect**: When `onTransportReconnect()` is called, all data is invalidated with `realtimeUpdate` priority. See [Real-Time Updates](./real-time-updates.md)
+- **Item dropped from a refetched list** (List Query Store, opt-in): When a `fetchListFn` response sets `invalidateDroppedItems` and its complete result no longer has an item that was in the query, that item is invalidated. See [below](#items-dropped-from-a-refetched-list)
+
+### Items dropped from a refetched list
+
+A list query result only writes the items it returns. An item that was in the query and is missing from the new result left the list on the server (for example, a deactivated user in a list of active users, or a deleted record), so its cached data is stale even though nothing invalidated it. An item hook with `disableRefetchOnMount` (the default when `usesRealTimeUpdates` is on) keeps serving that data as fresh.
+
+By default the store leaves those items alone: keeping them fresh is up to the app. To make the store invalidate them, return `invalidateDroppedItems` from `fetchListFn`:
+
+```ts
+const usersStore = createListQueryStore<User, UsersQuery, string>({
+  // ...
+  fetchListFn: async (query, size, { signal }) => {
+    const { users, hasMore } = await api.getUsers(query, size, signal);
+
+    return {
+      items: users.map((user) => ({ itemPayload: user.id, data: user })),
+      hasMore,
+      // invalidate every item this response dropped
+      invalidateDroppedItems: true,
+    };
+  },
+  fetchItemFn: (userId, { signal }) => api.getUser(userId, signal),
+});
+```
+
+The value is read from each response, so the app can decide per query (for example, `invalidateDroppedItems: query.onlyActive`).
+
+It also accepts a function, for when the cached data tells whether a dropped item is stale. It is called only for the dropped items, with the cached item and its payload, and only the items it returns `true` for are invalidated:
+
+```ts
+return {
+  items,
+  hasMore,
+  // this query lists the active users: a dropped user still cached as
+  // active is stale, one already cached as inactive (e.g. deactivated by a
+  // mutation of this app) needs no refetch
+  invalidateDroppedItems: (user) => user.active,
+};
+```
+
+With [Partial Resources](./partial-resources.md) the cached item passed to the function may have only some of its fields.
+
+The dropped items are invalidated as `store.invalidateItem(...)` would: mounted item hooks refetch them, later mounts fetch them even with `disableRefetchOnMount`, and `onInvalidateItem` is called. The priority is `realtimeUpdate` when `usesRealTimeUpdates` is on and `highPriority` otherwise. It requires a `fetchItemFn`. An item that no longer exists on the server ends in the `error` status of its failed `fetchItemFn` request, with its cached data kept.
+
+An item is invalidated only when its absence proves a change:
+
+- The result is the complete list (`hasMore: false`) and replaces the loaded one. A truncated result (`hasMore: true`) invalidates nothing, because a missing item may just be past the loaded window, and a page appended by `loadMore` in [offset mode](./offset-pagination.md) drops nothing. A refetch split in chunks needs `invalidateDroppedItems` in every chunk.
+- The item was removed by the server response. Items removed locally (`deleteItemState`, [optimistic list updates](./optimistic-list-updates.md)) are already out of the query when the response arrives.
+- The cached item is older than the list request. An item that has a mutation in progress, is being fetched, or was fetched after the list request started is left alone. An item request that started before the list request, is still in flight when the list result arrives and read the server before the change can still commit the old data: this narrow race is not covered. With partial resources only the mutation rule applies: a fetch may have loaded just some fields, so it does not vouch for the whole item.
+
+The item is invalidated even when another loaded query still has it: the data shown by that query is the same stale data, and it is updated when the item is refetched. The other query itself is not invalidated.
+
+With partial resources, all the loaded fields of the item are invalidated, and each hook refetches the fields it reads.
+
+Tabs that receive the list result from another tab through [Browser Tabs Sync](./browser-tabs-sync.md) invalidate the same items, including tabs that cache an item without having that query loaded.
+
+Use it for queries whose items are not invalidated in another way when they leave the list. A query whose items the app already invalidates (for example, from real-time events), or whose complete result changes without its items changing (for example, a "top 10" list that returns `hasMore: false`), only pays one extra item request for each dropped item that an item hook reads.
