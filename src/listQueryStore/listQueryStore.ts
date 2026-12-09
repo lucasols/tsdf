@@ -2903,7 +2903,10 @@ export function createListQueryStore<
       if (scheduler.isMutationInProgress(itemKey)) continue;
 
       if (!partialResources) {
-        // A fetch in flight brings its own fresh data
+        // Left to the request in flight instead of making a second one. A
+        // request that started before the list request, outlasted it and read
+        // the server before the change commits the old data as fresh: a rare
+        // race, left as is.
         if (
           itemQuery.status === 'loading' ||
           itemQuery.status === 'refetching'

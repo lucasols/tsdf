@@ -181,7 +181,7 @@ An item is invalidated only when its absence proves a change:
 
 - The result is the complete list (`hasMore: false`) and replaces the loaded one. A truncated result (`hasMore: true`) invalidates nothing, because a missing item may just be past the loaded window, and a page appended by `loadMore` in [offset mode](./offset-pagination.md) drops nothing. A refetch split in chunks needs `invalidateDroppedItems` in every chunk.
 - The item was removed by the server response. Items removed locally (`deleteItemState`, [optimistic list updates](./optimistic-list-updates.md)) are already out of the query when the response arrives.
-- The cached item is older than the list request. An item that has a mutation in progress, is being fetched, or was fetched after the list request started is left alone. With partial resources only the mutation rule applies: a fetch may have loaded just some fields, so it does not vouch for the whole item.
+- The cached item is older than the list request. An item that has a mutation in progress, is being fetched, or was fetched after the list request started is left alone. An item request that started before the list request, is still in flight when the list result arrives and read the server before the change can still commit the old data: this narrow race is not covered. With partial resources only the mutation rule applies: a fetch may have loaded just some fields, so it does not vouch for the whole item.
 
 The item is invalidated even when another loaded query still has it: the data shown by that query is the same stale data, and it is updated when the item is refetched. The other query itself is not invalidated.
 

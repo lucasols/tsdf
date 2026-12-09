@@ -666,7 +666,10 @@ describe('items fetched while the list request was in flight', () => {
     await flushAllTimers();
 
     // The list came back without User 2 while their request was in flight:
-    // that request brings the data, so no second one is made
+    // the item is left to that request, so no second one is made. Here the
+    // request answers with the data the server has when it finishes; a server
+    // that read the user before the change would answer with the old data,
+    // a rare race the store does not cover
     expect(env.timelineString).toMatchInlineSnapshot(`
       "
       time  |
