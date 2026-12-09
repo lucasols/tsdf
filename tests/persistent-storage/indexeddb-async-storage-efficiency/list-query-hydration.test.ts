@@ -428,7 +428,7 @@ describe('indexeddb async storage efficiency: list-query', () => {
     ).toMatchInlineSnapshot(`['"users||1']`);
     expect(refetchOperations).toMatchInlineSnapshot(`
       ""
-      1.855s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","lq-query-invalidation-flow","listQuery.item"] put=["\\"users||1"] delete=[] touch=[] static-policy
+      1.854s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","lq-query-invalidation-flow","listQuery.item"] put=["\\"users||1"] delete=[] touch=[] static-policy
       ""
     `);
   });
@@ -579,7 +579,7 @@ describe('indexeddb async storage efficiency: list-query', () => {
     ).toMatchInlineSnapshot(`
       entries:
         "users||1: { a: 1735689600000, o: '✅', p: 'users||1' }
-        "users||2: { a: 1735689617826, p: 'users||2' }
+        "users||2: { a: 1735689617825, p: 'users||2' }
     `);
     expect(
       await readListQueryItemPayloadSnapshot({
@@ -814,7 +814,7 @@ describe('indexeddb async storage efficiency: list-query', () => {
     `);
     expect(refetchOperations).toMatchInlineSnapshot(`
       ""
-      1.855s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","lq-item-invalidation-flow","listQuery.item"] put=["\\"users||1"] delete=[] touch=[] static-policy
+      1.854s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","lq-item-invalidation-flow","listQuery.item"] put=["\\"users||1"] delete=[] touch=[] static-policy
       ""
     `);
   });

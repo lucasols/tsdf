@@ -1,7 +1,5 @@
 import { useOnEvtmitterEvent } from '@evtmitter/react';
 import { useConst } from '@ls-stack/react-utils/useConst';
-import { useDebouncedValue } from '@ls-stack/react-utils/useDebouncedValue';
-import { filterAndMap } from '@ls-stack/utils/arrayUtils';
 import { deepEqual } from '@ls-stack/utils/deepEqual';
 import { __LEGIT_CAST__ } from '@ls-stack/utils/saferTyping';
 import { type Emitter } from 'evtmitter';
@@ -11,6 +9,7 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useRef,
 } from 'react';
 import { Store } from 't-state';
 import { useRegisterActiveKeys } from '../cacheLimits/useRegisterActiveKeys';
@@ -30,10 +29,7 @@ import {
   tryClaimAutomaticFetchSlot,
   type AutomaticFetchRetryState,
 } from '../utils/automaticFetchPolicy';
-import {
-  getPayloadDebounceOptions,
-  shouldDebouncePayload,
-} from '../utils/payloadDebounce';
+import { useDebouncedFetchQueries } from '../utils/payloadDebounce';
 import {
   fetchTypePriority,
   higherFetchType,
@@ -50,8 +46,8 @@ import {
   getPendingInvalidationPriorityOfFields,
   getStaleOrMissingRequestedFields,
   hasFullyLoadedFields,
+  selectFieldsMemoized,
   snapshotIsFullyLoaded,
-  snapshotIsFullyLoadedAndFresh,
 } from './itemFieldUtils';
 import type { ListQueryStoreEvents } from './listQueryStore';
 import {
@@ -143,6 +139,14 @@ export type SharedQueryItemsCache<ItemState extends ValidStoreState> = WeakMap<
   >
 >;
 
+const emptyDeletedOverlayItemKeys: ReadonlySet<string> = new Set();
+const emptyOverlayItemsByQueryKey: ReadonlyMap<
+  string,
+  { itemKey: string; index: number }[]
+> = new Map();
+const emptyAutoFetchSignals: readonly never[] = [];
+const emptyItemKeysArray: readonly string[] = [];
+
 function isSameFields(
   left: FieldsInput | undefined,
   right: FieldsInput | undefined,
@@ -179,15 +183,10 @@ export function useMultipleListQueries<
   getQueryKey: (params: QueryPayload) => string,
   registerActiveQueries: (queryKeys: string[]) => () => void,
   touchQueries: (queryKeys: string[]) => void,
-  getQueryState: (
-    params: QueryPayload,
-  ) => TSFDListQuery<QueryPayload> | undefined,
   readFallbackQueryState:
     | ((queryKey: string) => TSFDListQuery<QueryPayload> | undefined)
     | undefined,
-  preloadQueries:
-    | ((payloads: QueryPayload[]) => Promise<boolean[]>)
-    | undefined,
+  preloadQueries: ((queryKeys: string[]) => Promise<boolean[]>) | undefined,
   preloadQueriesBeforePaint: boolean,
   preloadDerivedQueryItems:
     | ((payloads: QueryPayload[]) => Promise<boolean[]>)
@@ -307,37 +306,33 @@ export function useMultipleListQueries<
     return queriesWithId.map(({ key }) => key);
   }, [queriesWithId]);
 
-  const shouldDebounceFetchQueries = shouldDebouncePayload(debouncePayload);
-  const [debouncedFetchQueriesWithId] = useDebouncedValue(
+  const fetchQueriesWithId = useDebouncedFetchQueries(
     queriesWithId,
-    shouldDebounceFetchQueries ? (debouncePayload?.ms ?? 0) : 0,
-    getPayloadDebounceOptions(debouncePayload),
+    debouncePayload,
   );
-  const fetchQueriesWithId = shouldDebounceFetchQueries
-    ? debouncedFetchQueriesWithId
-    : queriesWithId;
   const getDerivedPreloadPayloads = useCallback(
     (queryConfigs: QueryWithId[]): QueryPayload[] => {
       if (!derivedQueries || !isOfflineMode || !preloadDerivedQueryItems) {
         return [];
       }
 
-      return queryConfigs.flatMap((queryConfig) => {
-        if (getQueryState(queryConfig.payload) !== undefined) {
-          return [];
+      const payloads: QueryPayload[] = [];
+      for (const queryConfig of queryConfigs) {
+        if (store.state.queries[queryConfig.key] !== undefined) {
+          continue;
         }
-
-        return readFallbackQueryState?.(queryConfig.key) === undefined
-          ? [queryConfig.payload]
-          : [];
-      });
+        if (readFallbackQueryState?.(queryConfig.key) === undefined) {
+          payloads.push(queryConfig.payload);
+        }
+      }
+      return payloads;
     },
     [
       derivedQueries,
-      getQueryState,
       isOfflineMode,
       preloadDerivedQueryItems,
       readFallbackQueryState,
+      store,
     ],
   );
 
@@ -349,7 +344,18 @@ export function useMultipleListQueries<
     () => filterActiveOfflineOverlays(offlineEntitiesByKey, offlineOverlays),
     [offlineEntitiesByKey, offlineOverlays],
   );
+  const hasActiveOfflineOverlays = useMemo(() => {
+    for (const _ in activeOfflineOverlays) return true;
+    return false;
+  }, [activeOfflineOverlays]);
   const { deletedOverlayItemKeys, overlayItemsByQueryKey } = useMemo(() => {
+    if (!hasActiveOfflineOverlays) {
+      return {
+        deletedOverlayItemKeys: emptyDeletedOverlayItemKeys,
+        overlayItemsByQueryKey: emptyOverlayItemsByQueryKey,
+      };
+    }
+
     const deleted = new Set<string>();
     const byQueryKey = new Map<string, { itemKey: string; index: number }[]>();
 
@@ -387,66 +393,86 @@ export function useMultipleListQueries<
       deletedOverlayItemKeys: deleted,
       overlayItemsByQueryKey: byQueryKey,
     };
-  }, [activeOfflineOverlays]);
+  }, [activeOfflineOverlays, hasActiveOfflineOverlays]);
 
   const stickyDerivedQueryKeys = useConst(() => new Set<string>());
 
-  const selectVisibleItems = useCallback(
+  const selectVisibleItemsFromFallback = useCallback(
     (
       itemKeys: readonly string[],
       fields: FieldsInput | undefined,
-      getItemState: (
-        itemKey: string,
-      ) =>
+      fallbackItemStatesByKey: Map<
+        string,
         | {
             item: ItemState | null | undefined;
-            itemPayload: ItemPayload | undefined;
+            itemQuery: TSDFItemQuery<ItemPayload> | null | undefined;
+            loadedFields: ItemLoadedFields | undefined;
           }
-        | undefined,
+        | undefined
+      >,
     ): SelectedItem[] => {
-      return filterAndMap(itemKeys, (itemKey) => {
+      const result: SelectedItem[] = [];
+      const shouldSelectFields =
+        !!partialResources && Array.isArray(fields) && fields.length > 0;
+
+      for (const itemKey of itemKeys) {
         const overlay = activeOfflineOverlays[itemKey];
-        if (overlay?.item === null) return false;
+        if (overlay?.item === null) continue;
         let item = overlay?.item;
         let itemPayload = overlay?.itemPayload;
 
         if (item === undefined || itemPayload === undefined) {
-          const currentItemState = getItemState(itemKey);
-
+          const fallbackItemState = fallbackItemStatesByKey.get(itemKey);
           if (item === undefined) {
-            item = currentItemState?.item ?? undefined;
+            item = fallbackItemState?.item ?? undefined;
           }
-
           if (itemPayload === undefined) {
-            itemPayload = currentItemState?.itemPayload;
+            itemPayload = fallbackItemState?.itemQuery?.payload;
           }
         }
 
-        if (!item || itemPayload === undefined) {
-          return false;
-        }
+        if (!item || itemPayload === undefined) continue;
 
-        if (partialResources && Array.isArray(fields) && fields.length > 0) {
-          item = partialResources.selectFields(fields, item);
+        if (shouldSelectFields) {
+          item = selectFieldsMemoized(
+            partialResources.selectFields,
+            fields,
+            item,
+          );
         }
 
         if (itemSelector) {
-          return itemSelector(item, itemPayload, itemKey);
+          result.push(itemSelector(item, itemPayload, itemKey));
+        } else {
+          // WORKAROUND: Runtime itemSelector presence does not narrow
+          // SelectedItem, so the default branch must forward ItemState through
+          // the caller's generic.
+          result.push(__LEGIT_CAST__<SelectedItem, ItemState>(item));
         }
+      }
 
-        // WORKAROUND: Runtime itemSelector presence does not narrow
-        // SelectedItem, so the default branch must forward ItemState through
-        // the caller's generic.
-        return __LEGIT_CAST__<SelectedItem, ItemState>(item);
-      });
+      return result;
     },
     [activeOfflineOverlays, itemSelector, partialResources],
   );
 
-  const hasActiveOfflineOverlays = useMemo(() => {
-    for (const _ in activeOfflineOverlays) return true;
-    return false;
-  }, [activeOfflineOverlays]);
+  // Per-hook cache of the last selected items per queryKey. Allows unrelated
+  // `state.items` replacements (Immer copying the root record when another
+  // item updates) to preserve the exact `items` array reference with zero
+  // allocations and O(1) equality, without retaining old snapshots for unread
+  // queries (released on unmount).
+  const lastSelectedQueryItemsRef = useRef<
+    Map<
+      string,
+      {
+        visibleItemKeys: readonly string[];
+        fields: FieldsInput | undefined;
+        sourceItems: (ItemState | null | undefined)[];
+        sourcePayloads: (ItemPayload | undefined)[];
+        result: ItemState[];
+      }
+    >
+  >(new Map());
 
   /**
    * Selects the items of a query from the store state. Hooks without an
@@ -457,16 +483,47 @@ export function useMultipleListQueries<
   const selectQueryItemsFromState = useCallback(
     (
       state: State,
+      queryKey: string,
       visibleItemKeys: readonly string[],
       fields: FieldsInput | undefined,
     ): SelectedItem[] => {
-      const getStateItem = (itemKey: string) => ({
-        item: state.items[itemKey],
-        itemPayload: state.itemQueries[itemKey]?.payload,
-      });
+      const shouldSelectFields =
+        !!partialResources && Array.isArray(fields) && fields.length > 0;
 
       if (itemSelector || hasActiveOfflineOverlays) {
-        return selectVisibleItems(visibleItemKeys, fields, getStateItem);
+        const result: SelectedItem[] = [];
+        for (const itemKey of visibleItemKeys) {
+          const overlay = hasActiveOfflineOverlays
+            ? activeOfflineOverlays[itemKey]
+            : undefined;
+          if (overlay?.item === null) continue;
+          let item =
+            overlay?.item !== undefined
+              ? overlay.item
+              : (state.items[itemKey] ?? undefined);
+          const itemPayload =
+            overlay?.itemPayload ?? state.itemQueries[itemKey]?.payload;
+
+          if (!item || itemPayload === undefined) continue;
+
+          if (shouldSelectFields) {
+            item = selectFieldsMemoized(
+              partialResources.selectFields,
+              fields,
+              item,
+            );
+          }
+
+          if (itemSelector) {
+            result.push(itemSelector(item, itemPayload, itemKey));
+          } else {
+            // WORKAROUND: Runtime itemSelector presence does not narrow
+            // SelectedItem, so the default branch must forward ItemState through
+            // the caller's generic.
+            result.push(__LEGIT_CAST__<SelectedItem, ItemState>(item));
+          }
+        }
+        return result;
       }
 
       let cacheByItemKeys = sharedQueryItemsCache.get(state.items);
@@ -481,7 +538,71 @@ export function useMultipleListQueries<
         return __LEGIT_CAST__<SelectedItem[], ItemState[]>(cached.result);
       }
 
-      const result = selectVisibleItems(visibleItemKeys, fields, getStateItem);
+      const prevSelected = lastSelectedQueryItemsRef.current.get(queryKey);
+      if (
+        prevSelected &&
+        prevSelected.visibleItemKeys === visibleItemKeys &&
+        isSameFields(prevSelected.fields, fields)
+      ) {
+        let allUnchanged = true;
+        for (let i = 0; i < visibleItemKeys.length; i++) {
+          const itemKey = visibleItemKeys[i];
+          if (itemKey === undefined) continue;
+          if (
+            state.items[itemKey] !== prevSelected.sourceItems[i] ||
+            state.itemQueries[itemKey]?.payload !==
+              prevSelected.sourcePayloads[i]
+          ) {
+            allUnchanged = false;
+            break;
+          }
+        }
+        if (allUnchanged) {
+          if (!cacheByItemKeys) {
+            cacheByItemKeys = new WeakMap();
+            sharedQueryItemsCache.set(state.items, cacheByItemKeys);
+          }
+          cacheByItemKeys.set(visibleItemKeys, {
+            itemQueries: state.itemQueries,
+            fields,
+            result: prevSelected.result,
+          });
+          // WORKAROUND: without an itemSelector SelectedItem is ItemState.
+          return __LEGIT_CAST__<SelectedItem[], ItemState[]>(
+            prevSelected.result,
+          );
+        }
+      }
+
+      const result: ItemState[] = [];
+      const sourceItems: (ItemState | null | undefined)[] = new Array(
+        visibleItemKeys.length,
+      );
+      const sourcePayloads: (ItemPayload | undefined)[] = new Array(
+        visibleItemKeys.length,
+      );
+
+      for (let i = 0; i < visibleItemKeys.length; i++) {
+        const itemKey = visibleItemKeys[i];
+        if (itemKey === undefined) continue;
+        const rawItem = state.items[itemKey];
+        const itemPayload = state.itemQueries[itemKey]?.payload;
+        sourceItems[i] = rawItem;
+        sourcePayloads[i] = itemPayload;
+
+        if (!rawItem || itemPayload === undefined) continue;
+
+        result.push(
+          shouldSelectFields
+            ? selectFieldsMemoized(
+                partialResources.selectFields,
+                fields,
+                rawItem,
+              )
+            : rawItem,
+        );
+      }
+
       // The array is shared between hooks, so mutating it in one component
       // would change the items other components see.
       if (import.meta.env.DEV) Object.freeze(result);
@@ -492,17 +613,23 @@ export function useMultipleListQueries<
       cacheByItemKeys.set(visibleItemKeys, {
         itemQueries: state.itemQueries,
         fields,
-        // WORKAROUND: without an itemSelector the selected items are the
-        // ItemState values themselves, see the default branch of
-        // selectVisibleItems.
-        result: __LEGIT_CAST__<ItemState[], SelectedItem[]>(result),
+        result,
       });
-      return result;
+      lastSelectedQueryItemsRef.current.set(queryKey, {
+        visibleItemKeys,
+        fields,
+        sourceItems,
+        sourcePayloads,
+        result,
+      });
+      // WORKAROUND: without an itemSelector SelectedItem is ItemState.
+      return __LEGIT_CAST__<SelectedItem[], ItemState[]>(result);
     },
     [
+      activeOfflineOverlays,
       hasActiveOfflineOverlays,
       itemSelector,
-      selectVisibleItems,
+      partialResources,
       sharedQueryItemsCache,
     ],
   );
@@ -516,6 +643,8 @@ export function useMultipleListQueries<
       if (stateInvalidationFields && stateInvalidationFields.length > 0) {
         return stateInvalidationFields;
       }
+
+      if (itemPendingInvalidationFields.size === 0) return noFields;
 
       // The selectors call this for every item of every query on each store
       // change, and most items have no pending invalidation.
@@ -538,6 +667,13 @@ export function useMultipleListQueries<
       itemKeys: string[],
       requestedFields: string[] | undefined,
     ): FetchType | undefined => {
+      if (
+        itemPendingInvalidationFields.size === 0 &&
+        itemsPendingFullInvalidation.size === 0
+      ) {
+        return undefined;
+      }
+
       let highestPriority: FetchType | undefined;
 
       for (const itemKey of itemKeys) {
@@ -828,6 +964,8 @@ export function useMultipleListQueries<
           let staleOrMissingRequestedFields: Set<string> | undefined;
           let hasAnyIncompleteItem = false;
           let hasAnyStaleItem = false;
+          let hasAnyFieldInvalidation = false;
+          let fullFieldInvalidationSet: Set<string> | undefined;
           let hasMissingRequestedData = false;
           const statusCanBeOverridden =
             status === 'success' || status === 'refetching';
@@ -865,44 +1003,45 @@ export function useMultipleListQueries<
                 }
               }
             } else if (fields === '*') {
-              // "Data absent" (incomplete snapshot) is different from
-              // "complete but stale" (e.g. after a full item invalidation):
-              // only genuinely incomplete items may hide the list behind
-              // `loading` — stale but complete items stay visible while they
-              // refetch. A full item invalidation resets `loadedFields` to
-              // `[]` but leaves the pending-full-invalidation marker, which
-              // proves the item data was complete when invalidated (and is
-              // still present).
-              hasAnyIncompleteItem = effectiveQuery.query.items.some(
-                (itemKey) => {
-                  const item = state.items[itemKey];
-                  if (
-                    snapshotIsFullyLoaded(
-                      state.itemLoadedFields[itemKey],
-                      item,
-                      partialResources.inferFields,
-                    )
-                  ) {
-                    return false;
-                  }
-
-                  return !(
-                    itemsPendingFullInvalidation.has(itemKey) && item != null
-                  );
-                },
-              );
-              hasAnyStaleItem =
-                !hasAnyIncompleteItem &&
-                effectiveQuery.query.items.some(
-                  (itemKey) =>
-                    !snapshotIsFullyLoadedAndFresh(
-                      itemKey,
-                      state.itemLoadedFields[itemKey],
-                      state.items[itemKey],
-                      partialResources.inferFields,
-                      itemsPendingFullInvalidation,
-                    ),
+              // Single pass computing completeness, staleness, and per-field
+              // invalidations for '*' queries.
+              for (const itemKey of effectiveQuery.query.items) {
+                const item = state.items[itemKey];
+                const loadedFields = state.itemLoadedFields[itemKey];
+                const isFullyLoaded = snapshotIsFullyLoaded(
+                  loadedFields,
+                  item,
+                  partialResources.inferFields,
                 );
+
+                if (!isFullyLoaded) {
+                  if (
+                    itemsPendingFullInvalidation.has(itemKey) &&
+                    item != null
+                  ) {
+                    hasAnyStaleItem = true;
+                  } else {
+                    hasAnyIncompleteItem = true;
+                    break;
+                  }
+                } else if (
+                  loadedFields !== '*' &&
+                  itemsPendingFullInvalidation.has(itemKey)
+                ) {
+                  hasAnyStaleItem = true;
+                }
+
+                const itemFieldInv = state.itemFieldInvalidationFields[itemKey];
+                if (itemFieldInv && itemFieldInv.length > 0) {
+                  hasAnyFieldInvalidation = true;
+                  if (showPartialAsRefetching && !hasAnyStaleItem) {
+                    fullFieldInvalidationSet ??= new Set();
+                    for (const field of itemFieldInv) {
+                      fullFieldInvalidationSet.add(field);
+                    }
+                  }
+                }
+              }
             }
           }
 
@@ -952,18 +1091,6 @@ export function useMultipleListQueries<
             fields === '*' &&
             statusCanBeOverridden
           ) {
-            const hasAnyFieldInvalidation = effectiveQuery.query.items.some(
-              (itemKey) => {
-                const itemFieldInvalidationFields =
-                  state.itemFieldInvalidationFields[itemKey];
-
-                return (
-                  !!itemFieldInvalidationFields &&
-                  itemFieldInvalidationFields.length > 0
-                );
-              },
-            );
-
             if (hasAnyIncompleteItem) {
               hasMissingRequestedData = true;
               if (!hasCachedItemsInState) {
@@ -991,19 +1118,12 @@ export function useMultipleListQueries<
               }
             } else if (fields === '*') {
               const hasAnyPartialItem = hasAnyIncompleteItem || hasAnyStaleItem;
-              const pendingInvalidationFields = hasAnyPartialItem
-                ? []
-                : Array.from(
-                    new Set(
-                      effectiveQuery.query.items.flatMap(
-                        (itemKey) =>
-                          state.itemFieldInvalidationFields[itemKey] ?? [],
-                      ),
-                    ),
-                  ).sort();
-
-              if (pendingInvalidationFields.length > 0) {
-                loadingFields = pendingInvalidationFields;
+              if (
+                !hasAnyPartialItem &&
+                fullFieldInvalidationSet &&
+                fullFieldInvalidationSet.size > 0
+              ) {
+                loadingFields = Array.from(fullFieldInvalidationSet).sort();
               }
             }
           }
@@ -1047,7 +1167,12 @@ export function useMultipleListQueries<
             status,
             items: shouldHideItemsWhileLoading
               ? []
-              : selectQueryItemsFromState(state, visibleItemKeys, fields),
+              : selectQueryItemsFromState(
+                  state,
+                  queryKey,
+                  visibleItemKeys,
+                  fields,
+                ),
             error,
             hasMore: isOfflineMode
               ? effectiveQuery.query.hasMore &&
@@ -1089,94 +1214,95 @@ export function useMultipleListQueries<
     equalityFn: deepEqual,
   });
   const visibleStoreState = useMemo(() => {
-    return storeState.map(
-      (
-        result,
-        index,
-      ): TSFDUseListQueryReturn<SelectedItem, QueryPayload, QueryMetadata> => {
-        const queryConfig = queriesWithId[index];
-        if (result.status !== 'loading' && result.status !== 'idle') {
-          return result;
-        }
+    if (!readFallbackQueryState || !readFallbackItemState) return storeState;
 
-        if (
-          queryConfig &&
-          readFallbackQueryState &&
-          // The persisted fallback only stands in for a query the store has
-          // not loaded yet (e.g. the first render, before hydration). Once
-          // the store holds the loaded query, a `loading` result means its
-          // items lack requested fields: storage cannot know more than the
-          // store, and its copy of the query lists only the rows it can
-          // restore — possibly none — which would show up as a shorter or
-          // empty `success` list.
-          !store.state.queries[queryConfig.key]?.wasLoaded &&
-          !(
-            derivedQueries &&
-            (isOfflineMode || stickyDerivedQueryKeys.has(queryConfig.key))
-          )
-        ) {
-          const fallbackQuery = readFallbackQueryState(queryConfig.key);
+    let mapped:
+      | TSFDUseListQueryReturn<SelectedItem, QueryPayload, QueryMetadata>[]
+      | undefined;
 
-          // A persisted query missing some of its rows is not restored as
-          // loaded, so it cannot stand in as a `success` either.
-          if (fallbackQuery?.wasLoaded && readFallbackItemState) {
-            const visibleItemKeys = getVisibleQueryItemKeys(
-              result.queryKey,
-              fallbackQuery.items,
-            );
-            const requestedFields = Array.isArray(queryConfig.fields)
-              ? queryConfig.fields
-              : undefined;
-            const requiresFullItems = queryConfig.fields === '*';
-            const fallbackItemStatesByKey = new Map<
-              string,
-              ReturnType<NonNullable<typeof readFallbackItemState>>
-            >();
+    for (let index = 0; index < storeState.length; index++) {
+      const result = storeState[index];
+      if (!result) continue;
 
-            for (const itemKey of visibleItemKeys) {
-              const fallbackItemState = readFallbackItemState(itemKey);
-              fallbackItemStatesByKey.set(itemKey, fallbackItemState);
+      const queryConfig = queriesWithId[index];
+      let nextResult = result;
 
-              if (partialResources) {
-                // A '*' query must not present a partial fallback snapshot as a
-                // fully-loaded success; require each item to be complete (or
-                // reported complete by `inferFields`).
-                if (requiresFullItems) {
-                  if (
-                    !snapshotIsFullyLoaded(
-                      fallbackItemState?.loadedFields,
-                      fallbackItemState?.item,
-                      partialResources.inferFields,
-                    )
-                  ) {
-                    return result;
-                  }
-                } else if (
-                  requestedFields &&
-                  !fallbackItemHasRequestedFields(
-                    fallbackItemState,
-                    requestedFields,
+      if (
+        queryConfig &&
+        (result.status === 'loading' || result.status === 'idle') &&
+        // The persisted fallback only stands in for a query the store has
+        // not loaded yet (e.g. the first render, before hydration). Once
+        // the store holds the loaded query, a `loading` result means its
+        // items lack requested fields: storage cannot know more than the
+        // store, and its copy of the query lists only the rows it can
+        // restore — possibly none — which would show up as a shorter or
+        // empty `success` list.
+        !store.state.queries[queryConfig.key]?.wasLoaded &&
+        !(
+          derivedQueries &&
+          (isOfflineMode || stickyDerivedQueryKeys.has(queryConfig.key))
+        )
+      ) {
+        const fallbackQuery = readFallbackQueryState(queryConfig.key);
+
+        // A persisted query missing some of its rows is not restored as
+        // loaded, so it cannot stand in as a `success` either.
+        if (fallbackQuery?.wasLoaded) {
+          const visibleItemKeys = getVisibleQueryItemKeys(
+            result.queryKey,
+            fallbackQuery.items,
+          );
+          const requestedFields = Array.isArray(queryConfig.fields)
+            ? queryConfig.fields
+            : undefined;
+          const requiresFullItems = queryConfig.fields === '*';
+          const fallbackItemStatesByKey = new Map<
+            string,
+            ReturnType<NonNullable<typeof readFallbackItemState>>
+          >();
+          let fallbackValid = true;
+
+          for (const itemKey of visibleItemKeys) {
+            const fallbackItemState = readFallbackItemState(itemKey);
+            fallbackItemStatesByKey.set(itemKey, fallbackItemState);
+
+            if (partialResources) {
+              // A '*' query must not present a partial fallback snapshot as a
+              // fully-loaded success; require each item to be complete (or
+              // reported complete by `inferFields`).
+              if (requiresFullItems) {
+                if (
+                  !snapshotIsFullyLoaded(
+                    fallbackItemState?.loadedFields,
+                    fallbackItemState?.item,
                     partialResources.inferFields,
                   )
                 ) {
-                  return result;
+                  fallbackValid = false;
+                  break;
                 }
+              } else if (
+                requestedFields &&
+                !fallbackItemHasRequestedFields(
+                  fallbackItemState,
+                  requestedFields,
+                  partialResources.inferFields,
+                )
+              ) {
+                fallbackValid = false;
+                break;
               }
             }
-            const fallbackItems = selectVisibleItems(
+          }
+
+          if (fallbackValid) {
+            const fallbackItems = selectVisibleItemsFromFallback(
               visibleItemKeys,
               queryConfig.fields,
-              (itemKey) => {
-                const fallbackItemState = fallbackItemStatesByKey.get(itemKey);
-
-                return {
-                  item: fallbackItemState?.item,
-                  itemPayload: fallbackItemState?.itemQuery?.payload,
-                };
-              },
+              fallbackItemStatesByKey,
             );
 
-            return {
+            nextResult = {
               queryKey: result.queryKey,
               status: 'success',
               items: fallbackItems,
@@ -1197,10 +1323,15 @@ export function useMultipleListQueries<
             };
           }
         }
+      }
 
-        return result;
-      },
-    );
+      if (nextResult !== result) {
+        mapped ??= storeState.slice();
+        mapped[index] = nextResult;
+      }
+    }
+
+    return mapped ?? storeState;
   }, [
     storeState,
     queriesWithId,
@@ -1211,14 +1342,14 @@ export function useMultipleListQueries<
     getVisibleQueryItemKeys,
     isOfflineMode,
     offlineEntitiesByKey,
-    selectVisibleItems,
+    selectVisibleItemsFromFallback,
     stickyDerivedQueryKeys,
     store,
   ]);
   const autoFetchSignals = store.useSelector(
     useCallback(
       (state: State) => {
-        if (!partialResources) return [];
+        if (!partialResources) return emptyAutoFetchSignals;
 
         return queriesWithId.map((queryConfig) => {
           const effectiveQuery = resolveEffectiveQuery(state, queryConfig);
@@ -1228,7 +1359,7 @@ export function useMultipleListQueries<
             return {
               isDerived: false,
               pendingInvalidationPriority: null,
-              queryItemKeys: new Array<string>(),
+              queryItemKeys: emptyItemKeysArray,
               refetchOnMount: null,
               status: null,
               missingRequestedFieldsKey: '',
@@ -1257,12 +1388,18 @@ export function useMultipleListQueries<
               }
             }
           } else if (requestedFields) {
+            const requestedFieldsSet =
+              requestedFields.length > 6 ? new Set(requestedFields) : undefined;
             for (const itemKey of effectiveQuery.query.items) {
               const itemUnresolvedFields =
                 getUnresolvedPendingInvalidationFields(itemKey, state);
 
               for (const field of itemUnresolvedFields) {
-                if (requestedFields.includes(field)) {
+                if (
+                  requestedFieldsSet
+                    ? requestedFieldsSet.has(field)
+                    : requestedFields.includes(field)
+                ) {
                   unresolvedFields.add(field);
                 }
               }
@@ -1291,7 +1428,7 @@ export function useMultipleListQueries<
           }
 
           const unresolvedInvalidationFieldsKey =
-            queryConfig.fields === '*' || requestedFields
+            unresolvedFields.size > 0
               ? JSON.stringify(Array.from(unresolvedFields).sort())
               : '';
 
@@ -1314,9 +1451,10 @@ export function useMultipleListQueries<
             status: effectiveQuery.query.status,
             refetchOnMount: query?.refetchOnMount ?? null,
             queryItemKeys: effectiveQuery.query.items,
-            missingRequestedFieldsKey: JSON.stringify(
-              Array.from(missingRequestedFields).sort(),
-            ),
+            missingRequestedFieldsKey:
+              missingRequestedFields.size > 0
+                ? JSON.stringify(Array.from(missingRequestedFields).sort())
+                : '',
             unresolvedInvalidationFieldsKey,
             pendingInvalidationPriority: pendingInvalidationPriority ?? null,
           };
@@ -1508,11 +1646,8 @@ export function useMultipleListQueries<
       return;
     }
 
-    const payloads = fetchQueriesWithId.map(
-      (query): QueryPayload => query.payload,
-    );
     if (preloadQueries) {
-      void preloadQueries(payloads);
+      void preloadQueries(fetchQueriesWithId.map((query) => query.key));
     }
     const derivedPreloadPayloads =
       getDerivedPreloadPayloads(fetchQueriesWithId);
@@ -1539,11 +1674,10 @@ export function useMultipleListQueries<
         !!(preloadQueries || derivedPreloadPayloads.length > 0);
 
       if (shouldPreloadQueries) {
-        const payloads = fetchQueriesWithId.map(
-          (query): QueryPayload => query.payload,
-        );
         await Promise.all([
-          preloadQueries ? preloadQueries(payloads) : Promise.resolve([]),
+          preloadQueries
+            ? preloadQueries(fetchQueriesWithId.map((query) => query.key))
+            : Promise.resolve([]),
           derivedPreloadPayloads.length > 0 && preloadDerivedQueryItems
             ? preloadDerivedQueryItems(derivedPreloadPayloads)
             : Promise.resolve([]),
@@ -1567,7 +1701,7 @@ export function useMultipleListQueries<
 
         if (isOffScreen) continue;
 
-        const queryState = getQueryState(payload);
+        const queryState = store.state.queries[queryId];
         const effectiveQuery = resolveEffectiveQuery(store.state, {
           key: queryId,
           payload,
@@ -1854,7 +1988,6 @@ export function useMultipleListQueries<
       effectState.cancelled = true;
     };
   }, [
-    getQueryState,
     getDerivedPreloadPayloads,
     ignoreQueriesInRefetchOnMount,
     pendingOffScreenQueryInvalidations,
@@ -1878,6 +2011,8 @@ export function useMultipleListQueries<
   ]);
 
   useEffect(() => {
+    if (!derivedQueries) return;
+
     for (const queryConfig of queriesWithId) {
       const resolved = resolveEffectiveQuery(store.state, queryConfig);
 
@@ -1893,6 +2028,7 @@ export function useMultipleListQueries<
       }
     }
   }, [
+    derivedQueries,
     isOfflineMode,
     queriesWithId,
     resolveEffectiveQuery,

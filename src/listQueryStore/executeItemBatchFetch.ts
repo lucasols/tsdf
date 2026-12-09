@@ -1,4 +1,3 @@
-import { deepEqual } from '@ls-stack/utils/deepEqual';
 import { klona } from 'klona/json';
 import { Store } from 't-state';
 import {
@@ -58,15 +57,24 @@ export async function executeItemBatchFetch<
     draft: State,
     itemKey: string,
     data: ItemState,
+    prevItems: Record<string, ItemState | null>,
     fields?: string[],
   ) {
+    const prevItem = prevItems[itemKey];
     if (partialResources) {
-      applyPartialItemMerge(draft, itemKey, data, fields, partialResources);
-    } else {
-      draft.items[itemKey] = reusePrevIfEqual(
-        draft.items[itemKey] ?? undefined,
+      applyPartialItemMerge(
+        draft,
+        itemKey,
         data,
+        fields,
+        partialResources,
+        prevItem ?? null,
       );
+    } else {
+      const next = reusePrevIfEqual(prevItem ?? undefined, data);
+      if (next !== prevItem || !(itemKey in draft.items)) {
+        draft.items[itemKey] = next;
+      }
     }
   }
 
@@ -83,9 +91,15 @@ export async function executeItemBatchFetch<
       return;
     }
 
-    const remainingFields = invalidationFields.filter(
-      (field) => !requestFields.includes(field),
+    const requestFieldsSet =
+      requestFields.length > 6 ? new Set(requestFields) : undefined;
+    const remainingFields = invalidationFields.filter((field) =>
+      requestFieldsSet
+        ? !requestFieldsSet.has(field)
+        : !requestFields.includes(field),
     );
+
+    if (remainingFields.length === invalidationFields.length) return;
 
     if (remainingFields.length > 0) {
       draft.itemFieldInvalidationFields[itemKey] = remainingFields;
@@ -111,13 +125,20 @@ export async function executeItemBatchFetch<
             payload: klona(data.payload),
           };
         } else {
-          itemQuery.status = itemQuery.wasLoaded ? 'refetching' : 'loading';
-          itemQuery.error = null;
-          itemQuery.refetchOnMount = false;
+          const nextStatus = itemQuery.wasLoaded ? 'refetching' : 'loading';
+          if (itemQuery.status !== nextStatus) {
+            itemQuery.status = nextStatus;
+          }
+          if (itemQuery.error !== null) {
+            itemQuery.error = null;
+          }
+          if (itemQuery.refetchOnMount !== false) {
+            itemQuery.refetchOnMount = false;
+          }
         }
       }
     },
-    { equalityCheck: deepEqual, action: 'item-batch-fetch-start' },
+    { action: 'item-batch-fetch-start' },
   );
 
   if (fetchCtx.shouldAbort()) {
@@ -184,6 +205,7 @@ export async function executeItemBatchFetch<
         return results;
       }
 
+      const prevItemsForBatch = store.state.items;
       store.produceState(
         (draft) => {
           for (const { requestId: itemKey, payload: data } of requests) {
@@ -203,6 +225,7 @@ export async function executeItemBatchFetch<
                   draft,
                   itemKey,
                   unwrapMaybeTSDFResult(result),
+                  prevItemsForBatch,
                   data.fields,
                 );
                 itemQuery.status = 'success';
@@ -310,12 +333,19 @@ export async function executeItemBatchFetch<
           return;
         }
 
+        const prevItemsForSingle = store.state.items;
         store.produceState(
           (draft) => {
             const itemQuery = draft.itemQueries[itemKey];
             if (!itemQuery) return;
 
-            applyItemResult(draft, itemKey, data, requestData.fields);
+            applyItemResult(
+              draft,
+              itemKey,
+              data,
+              prevItemsForSingle,
+              requestData.fields,
+            );
             itemQuery.status = 'success';
             itemQuery.wasLoaded = true;
             clearSatisfiedItemInvalidationFields(

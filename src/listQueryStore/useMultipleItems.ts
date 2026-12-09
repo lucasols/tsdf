@@ -1,6 +1,5 @@
 import { useOnEvtmitterEvent } from '@evtmitter/react';
 import { useConst } from '@ls-stack/react-utils/useConst';
-import { useDebouncedValue } from '@ls-stack/react-utils/useDebouncedValue';
 import { deepEqual } from '@ls-stack/utils/deepEqual';
 import { __LEGIT_CAST__ } from '@ls-stack/utils/saferTyping';
 import { type Emitter } from 'evtmitter';
@@ -29,10 +28,7 @@ import {
   tryClaimAutomaticFetchSlot,
   type AutomaticFetchRetryState,
 } from '../utils/automaticFetchPolicy';
-import {
-  getPayloadDebounceOptions,
-  shouldDebouncePayload,
-} from '../utils/payloadDebounce';
+import { useDebouncedFetchQueries } from '../utils/payloadDebounce';
 import {
   fetchTypePriority,
   type PayloadDebounce,
@@ -47,6 +43,7 @@ import {
   getPendingInvalidationPriorityOfFields,
   getStaleOrMissingRequestedFields,
   hasFullyLoadedFields,
+  selectFieldsMemoized,
   snapshotIsFullyLoaded,
   snapshotIsFullyLoadedAndFresh,
 } from './itemFieldUtils';
@@ -131,7 +128,7 @@ export function useMultipleItems<
     payload: ItemPayload,
     options?: { fields?: FieldsInput },
   ) => ScheduleFetchResults,
-  preloadItems: ((payloads: ItemPayload[]) => Promise<boolean[]>) | undefined,
+  preloadItems: ((itemKeys: string[]) => Promise<boolean[]>) | undefined,
   preloadItemsBeforePaint: boolean,
   readFallbackItemState:
     | ((
@@ -225,15 +222,10 @@ export function useMultipleItems<
 
   useRegisterActiveKeys(activeItemKeys, registerActiveItems, touchItems);
 
-  const shouldDebounceFetchQueries = shouldDebouncePayload(debouncePayload);
-  const [debouncedFetchQueriesWithId] = useDebouncedValue(
+  const fetchQueriesWithId = useDebouncedFetchQueries(
     queriesWithId,
-    shouldDebounceFetchQueries ? (debouncePayload?.ms ?? 0) : 0,
-    getPayloadDebounceOptions(debouncePayload),
+    debouncePayload,
   );
-  const fetchQueriesWithId = shouldDebounceFetchQueries
-    ? debouncedFetchQueriesWithId
-    : queriesWithId;
   const offlineEntitiesByKey = useMemo(
     () => createOfflineEntityLookup(offlineEntities),
     [offlineEntities],
@@ -251,6 +243,8 @@ export function useMultipleItems<
       if (stateInvalidationFields && stateInvalidationFields.length > 0) {
         return stateInvalidationFields;
       }
+
+      if (itemPendingInvalidationFields.size === 0) return noFields;
 
       // The selectors call this for every item on each store change, and
       // most items have no pending invalidation.
@@ -287,7 +281,7 @@ export function useMultipleItems<
           const resolvedItemPayload =
             overlay?.itemPayload ?? itemQuery?.payload ?? payload;
           const hasCachedDataInState = rawItemState != null;
-          const loadedFields = state.itemLoadedFields[itemKey] ?? [];
+          const loadedFields = state.itemLoadedFields[itemKey];
           let itemState = rawItemState;
           let loadingFields: string[] | undefined;
 
@@ -298,7 +292,11 @@ export function useMultipleItems<
             Array.isArray(fields) &&
             fields.length > 0
           ) {
-            itemState = partialResources.selectFields(fields, itemState);
+            itemState = selectFieldsMemoized(
+              partialResources.selectFields,
+              fields,
+              itemState,
+            );
           }
 
           const data = selector
@@ -580,14 +578,23 @@ export function useMultipleItems<
     (state: State) => {
       return queriesWithId.map(({ itemKey, fields }) => {
         const itemQuery = state.itemQueries[itemKey];
-        const loadedFields = state.itemLoadedFields[itemKey] ?? [];
+        if (!partialResources) {
+          return {
+            status: itemQuery?.status ?? null,
+            refetchOnMount: itemQuery?.refetchOnMount ?? null,
+            missingRequestedFieldsKey: '',
+            needsFullFetch: false,
+          };
+        }
+
+        const loadedFields = state.itemLoadedFields[itemKey];
         // Same stale-or-missing signal the fetch effect uses, so every
         // transition the effect would act on wakes it. A metadata-only signal
         // misses invalidations of metadata-free (`inferFields`-vouched) items:
         // their tracked missing fields are identical before and after the
         // invalidation, so hooks would not refetch until another state change.
         const missingRequestedFields =
-          partialResources && Array.isArray(fields) && fields.length > 0
+          Array.isArray(fields) && fields.length > 0
             ? getStaleOrMissingRequestedFields(
                 itemKey,
                 state.itemLoadedFields[itemKey],
@@ -599,7 +606,7 @@ export function useMultipleItems<
               )
             : noFields;
         const needsFullFetch =
-          partialResources && fields === '*'
+          fields === '*'
             ? !snapshotIsFullyLoaded(
                 loadedFields,
                 state.items[itemKey],
@@ -612,11 +619,10 @@ export function useMultipleItems<
         return {
           status: itemQuery?.status ?? null,
           refetchOnMount: itemQuery?.refetchOnMount ?? null,
-          missingRequestedFieldsKey: JSON.stringify(
+          missingRequestedFieldsKey:
             missingRequestedFields.length > 0
-              ? [...missingRequestedFields].sort()
-              : missingRequestedFields,
-          ),
+              ? JSON.stringify([...missingRequestedFields].sort())
+              : '',
           needsFullFetch,
         };
       });
@@ -633,43 +639,44 @@ export function useMultipleItems<
     equalityFn: deepEqual,
   });
   const visibleStoreState = useMemo(() => {
-    return storeState.map(
-      (
-        result,
-        index,
-      ): TSFDUseListItemReturn<Selected, ItemPayload, QueryMetadata> => {
-        const query = queriesWithId[index];
-        if (
-          result.status !== 'loading' &&
-          result.status !== 'idle' &&
-          !(result.status === 'error' && result.error?.id === cacheMissError.id)
-        ) {
-          return result;
-        }
+    if (loadFromStateOnly || !readFallbackItemState) return storeState;
 
-        if (loadFromStateOnly) return result;
+    let mapped:
+      | TSFDUseListItemReturn<Selected, ItemPayload, QueryMetadata>[]
+      | undefined;
 
-        if (query && readFallbackItemState) {
-          const fallbackItemState = readFallbackItemState(query.itemKey);
-          const overlay = activeOfflineOverlays[result.itemStateKey];
-          const hasOverlay = overlay !== undefined;
-          const hasAllRequestedFallbackFields =
-            !partialResources ||
-            query.fields === undefined ||
-            (query.fields === '*'
-              ? snapshotIsFullyLoaded(
-                  fallbackItemState?.loadedFields,
-                  fallbackItemState?.item,
-                  partialResources.inferFields,
-                )
-              : fallbackItemHasRequestedFields(
-                  fallbackItemState,
-                  query.fields,
-                  partialResources.inferFields,
-                ));
+    for (let index = 0; index < storeState.length; index++) {
+      const result = storeState[index];
+      if (!result) continue;
 
-          if (!hasAllRequestedFallbackFields) return result;
+      const query = queriesWithId[index];
+      let nextResult = result;
 
+      if (
+        query &&
+        (result.status === 'loading' ||
+          result.status === 'idle' ||
+          (result.status === 'error' && result.error?.id === cacheMissError.id))
+      ) {
+        const fallbackItemState = readFallbackItemState(query.itemKey);
+        const overlay = activeOfflineOverlays[result.itemStateKey];
+        const hasOverlay = overlay !== undefined;
+        const hasAllRequestedFallbackFields =
+          !partialResources ||
+          query.fields === undefined ||
+          (query.fields === '*'
+            ? snapshotIsFullyLoaded(
+                fallbackItemState?.loadedFields,
+                fallbackItemState?.item,
+                partialResources.inferFields,
+              )
+            : fallbackItemHasRequestedFields(
+                fallbackItemState,
+                query.fields,
+                partialResources.inferFields,
+              ));
+
+        if (hasAllRequestedFallbackFields) {
           const fallbackItemQuery =
             hasOverlay &&
             overlay.item !== null &&
@@ -686,7 +693,7 @@ export function useMultipleItems<
             overlay?.itemPayload ?? fallbackItemQuery?.payload ?? query.payload;
 
           if (hasOverlay ? overlay.item === null : fallbackItemQuery === null) {
-            return {
+            nextResult = {
               itemStateKey: result.itemStateKey,
               status: 'deleted',
               error: null,
@@ -701,51 +708,57 @@ export function useMultipleItems<
               ),
               queryMetadata: result.queryMetadata,
             };
-          }
-
-          const fallbackItem = hasOverlay
-            ? overlay.item
-            : (fallbackItemState?.item ?? undefined);
-
-          if (
-            fallbackItemQuery &&
-            fallbackItem !== undefined &&
-            fallbackItem !== null
-          ) {
-            let itemState = fallbackItem;
+          } else {
+            const fallbackItem = hasOverlay
+              ? overlay.item
+              : (fallbackItemState?.item ?? undefined);
 
             if (
-              partialResources &&
-              Array.isArray(query.fields) &&
-              query.fields.length > 0
+              fallbackItemQuery &&
+              fallbackItem !== undefined &&
+              fallbackItem !== null
             ) {
-              itemState = partialResources.selectFields(
-                query.fields,
-                itemState,
-              );
-            }
+              let itemState = fallbackItem;
 
-            return {
-              itemStateKey: result.itemStateKey,
-              status: 'success',
-              error: null,
-              isLoading: false,
-              payload: fallbackItemPayload,
-              data: selector
-                ? selector(itemState, fallbackItemPayload)
-                : // WORKAROUND: Runtime selector presence does not narrow Selected, so fallback item data still has to flow through the caller's generic unchanged.
-                  __LEGIT_CAST__<Selected, ItemState>(itemState),
-              pendingSync: getIsPendingOfflineSync(
-                offlineEntitiesByKey.get(result.itemStateKey),
-              ),
-              queryMetadata: result.queryMetadata,
-            };
+              if (
+                partialResources &&
+                Array.isArray(query.fields) &&
+                query.fields.length > 0
+              ) {
+                itemState = selectFieldsMemoized(
+                  partialResources.selectFields,
+                  query.fields,
+                  itemState,
+                );
+              }
+
+              nextResult = {
+                itemStateKey: result.itemStateKey,
+                status: 'success',
+                error: null,
+                isLoading: false,
+                payload: fallbackItemPayload,
+                data: selector
+                  ? selector(itemState, fallbackItemPayload)
+                  : // WORKAROUND: Runtime selector presence does not narrow Selected, so fallback item data still has to flow through the caller's generic unchanged.
+                    __LEGIT_CAST__<Selected, ItemState>(itemState),
+                pendingSync: getIsPendingOfflineSync(
+                  offlineEntitiesByKey.get(result.itemStateKey),
+                ),
+                queryMetadata: result.queryMetadata,
+              };
+            }
           }
         }
+      }
 
-        return result;
-      },
-    );
+      if (nextResult !== result) {
+        mapped ??= storeState.slice();
+        mapped[index] = nextResult;
+      }
+    }
+
+    return mapped ?? storeState;
   }, [
     loadFromStateOnly,
     activeOfflineOverlays,
@@ -838,6 +851,15 @@ export function useMultipleItems<
 
   useOnEvtmitterEvent(events, 'invalidateItem', ({ payload: event }) => {
     if (loadFromStateOnly || !fetchItemFn) return;
+
+    let hasMatchingQuery = false;
+    for (const q of fetchQueriesWithId) {
+      if (q.itemKey === event.itemKey) {
+        hasMatchingQuery = true;
+        break;
+      }
+    }
+    if (!hasMatchingQuery) return;
 
     const queriesForItem = fetchQueriesWithId.filter(
       ({ itemKey }) => itemKey === event.itemKey,
@@ -1004,7 +1026,7 @@ export function useMultipleItems<
       return;
     }
 
-    void preloadItems(fetchQueriesWithId.map(({ payload }) => payload));
+    void preloadItems(fetchQueriesWithId.map(({ itemKey }) => itemKey));
   }, [
     fetchQueriesWithId,
     loadFromStateOnly,
@@ -1023,7 +1045,7 @@ export function useMultipleItems<
         preloadItems &&
         fetchQueriesWithId.length > 0
       ) {
-        await preloadItems(fetchQueriesWithId.map(({ payload }) => payload));
+        await preloadItems(fetchQueriesWithId.map(({ itemKey }) => itemKey));
         if (effectState.cancelled) return;
       }
 

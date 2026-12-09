@@ -31,6 +31,7 @@ function applyFetchedItems<
   ItemPayload extends ValidPayload,
 >(
   draft: TSFDListQueryState<ItemState, QueryPayload, ItemPayload>,
+  prevState: TSFDListQueryState<ItemState, QueryPayload, ItemPayload>,
   queryKey: string,
   items: FetchListFnReturn<ItemState, ItemPayload>['items'],
   hasMore: boolean,
@@ -38,53 +39,79 @@ function applyFetchedItems<
   getItemKey: (params: ItemPayload) => string,
   partialResources: PartialResourcesConfig<ItemState> | undefined,
   appendToExisting: boolean,
-): Set<string> | undefined {
+):
+  | { existingItemKeys: Set<string>; fetchedItemKeysList: string[] }
+  | undefined {
   const query = draft.queries[queryKey];
   if (!query) return undefined;
 
-  query.status = 'success';
-  query.wasLoaded = true;
-  query.hasMore = hasMore;
+  const prevQuery = prevState.queries[queryKey];
+  const prevItems = prevState.items;
+  const prevItemQueries = prevState.itemQueries;
 
-  if (!appendToExisting) {
-    query.items = [];
-  }
+  if (query.status !== 'success') query.status = 'success';
+  if (!query.wasLoaded) query.wasLoaded = true;
+  if (query.hasMore !== hasMore) query.hasMore = hasMore;
 
-  const existingItemKeys = new Set(query.items);
+  const nextItems = appendToExisting ? query.items.slice() : [];
+  const existingItemKeys = new Set(nextItems);
+  const fetchedItemKeysList: string[] = [];
+
+  const hasRequestedFields = !!fields && fields.length > 0;
+  const sortedUniqueFields =
+    partialResources && hasRequestedFields
+      ? Array.from(new Set(fields)).sort()
+      : undefined;
+  const fieldsSet =
+    partialResources && hasRequestedFields && fields.length > 6
+      ? new Set(fields)
+      : undefined;
 
   for (const { data, itemPayload } of items) {
     const itemKey = getItemKey(itemPayload);
+    fetchedItemKeysList.push(itemKey);
 
     if (partialResources) {
-      applyPartialItemMerge(draft, itemKey, data, fields, partialResources);
+      applyPartialItemMerge(
+        draft,
+        itemKey,
+        data,
+        fields,
+        partialResources,
+        prevItems[itemKey] ?? null,
+        sortedUniqueFields,
+      );
 
       const invalidationFields = draft.itemFieldInvalidationFields[itemKey];
       if (invalidationFields) {
-        if (!fields || fields.length === 0) {
+        if (!hasRequestedFields) {
           delete draft.itemFieldInvalidationFields[itemKey];
         } else {
-          const remainingFields = invalidationFields.filter(
-            (field) => !fields.includes(field),
+          const remainingFields = invalidationFields.filter((field) =>
+            fieldsSet ? !fieldsSet.has(field) : !fields.includes(field),
           );
 
-          if (remainingFields.length > 0) {
-            draft.itemFieldInvalidationFields[itemKey] = remainingFields;
-          } else {
-            delete draft.itemFieldInvalidationFields[itemKey];
+          if (remainingFields.length !== invalidationFields.length) {
+            if (remainingFields.length > 0) {
+              draft.itemFieldInvalidationFields[itemKey] = remainingFields;
+            } else {
+              delete draft.itemFieldInvalidationFields[itemKey];
+            }
           }
         }
       }
     } else {
-      draft.items[itemKey] = reusePrevIfEqual(
-        draft.items[itemKey] ?? undefined,
-        data,
-      );
+      const prevItem = prevItems[itemKey];
+      const next = reusePrevIfEqual(prevItem ?? undefined, data);
+      if (next !== prevItem || !(itemKey in draft.items)) {
+        draft.items[itemKey] = next;
+      }
     }
 
     // Deduplicate: skip items already in the list (handles both append
     // and chunked invalidation where parallel chunks may return overlapping items)
     if (!existingItemKeys.has(itemKey)) {
-      query.items.push(itemKey);
+      nextItems.push(itemKey);
       existingItemKeys.add(itemKey);
     }
 
@@ -94,17 +121,41 @@ function applyFetchedItems<
       !itemQuery ||
       (itemQuery.status !== 'loading' && itemQuery.status !== 'refetching')
     ) {
-      draft.itemQueries[itemKey] = {
-        error: null,
-        refetchOnMount: false,
-        status: 'success',
-        wasLoaded: true,
-        payload: itemPayload,
-      };
+      const prevItemQuery = prevItemQueries[itemKey];
+      if (
+        !prevItemQuery ||
+        prevItemQuery.status !== 'success' ||
+        prevItemQuery.error !== null ||
+        prevItemQuery.refetchOnMount !== false ||
+        !prevItemQuery.wasLoaded ||
+        !deepEqual(prevItemQuery.payload, itemPayload)
+      ) {
+        draft.itemQueries[itemKey] = {
+          error: null,
+          refetchOnMount: false,
+          status: 'success',
+          wasLoaded: true,
+          payload: itemPayload,
+        };
+      }
     }
   }
 
-  return existingItemKeys;
+  let itemsListUnchanged =
+    prevQuery !== undefined && prevQuery.items.length === nextItems.length;
+  if (itemsListUnchanged && prevQuery) {
+    for (let i = 0; i < nextItems.length; i++) {
+      if (prevQuery.items[i] !== nextItems[i]) {
+        itemsListUnchanged = false;
+        break;
+      }
+    }
+  }
+  if (!itemsListUnchanged) {
+    query.items = nextItems;
+  }
+
+  return { existingItemKeys, fetchedItemKeysList };
 }
 
 export async function executeQueryFetch<
@@ -152,17 +203,24 @@ export async function executeQueryFetch<
             items: [],
           };
         } else {
-          query.status = query.wasLoaded
+          const nextStatus = query.wasLoaded
             ? type === 'loadMore'
               ? 'loadingMore'
               : 'refetching'
             : 'loading';
-          query.error = null;
-          query.refetchOnMount = false;
+          if (query.status !== nextStatus) {
+            query.status = nextStatus;
+          }
+          if (query.error !== null) {
+            query.error = null;
+          }
+          if (query.refetchOnMount !== false) {
+            query.refetchOnMount = false;
+          }
         }
       }
     },
-    { equalityCheck: deepEqual, action: 'query-fetch-start' },
+    { action: 'query-fetch-start' },
   );
 
   if (fetchCtx.shouldAbort()) {
@@ -314,12 +372,16 @@ export async function executeQueryFetch<
           !hasMore
             ? store.state.queries[queryKey]?.items
             : undefined;
-        let fetchedItemKeys: Set<string> | undefined;
+        let applyResult:
+          | { existingItemKeys: Set<string>; fetchedItemKeysList: string[] }
+          | undefined;
+        const prevStateBeforeSuccess = store.state;
 
         store.produceState(
           (draft) => {
-            fetchedItemKeys = applyFetchedItems(
+            applyResult = applyFetchedItems(
               draft,
+              prevStateBeforeSuccess,
               queryKey,
               allItems,
               hasMore,
@@ -332,12 +394,18 @@ export async function executeQueryFetch<
           { action: 'query-fetch-success' },
         );
 
-        for (const { itemPayload } of allItems) {
-          updateItemSchedulerTiming(
-            getItemKey(itemPayload),
-            fetchCtx.getStartTime(),
-          );
+        const fetchStartTime = fetchCtx.getStartTime();
+        if (applyResult) {
+          for (const itemKey of applyResult.fetchedItemKeysList) {
+            updateItemSchedulerTiming(itemKey, fetchStartTime);
+          }
+        } else {
+          for (const { itemPayload } of allItems) {
+            updateItemSchedulerTiming(getItemKey(itemPayload), fetchStartTime);
+          }
         }
+
+        const fetchedItemKeys = applyResult?.existingItemKeys;
 
         if (
           onItemsDropped &&

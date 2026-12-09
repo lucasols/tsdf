@@ -188,7 +188,7 @@ describe('indexeddb async storage efficiency: document', () => {
     expect(firstMountOperations).toMatchInlineSnapshot(`
       ""
       1ms | 📖 entries.getMany scope=["sess1","doc-remount-stale-touch","document"] keys=["d"] -> ["d"]
-      47ms | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","doc-remount-stale-touch","document"] put=[] delete=[] touch=["d"]
+      46ms | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","doc-remount-stale-touch","document"] put=[] delete=[] touch=["d"]
       ""
     `);
     expect(remountOperations).toMatchInlineSnapshot(`"empty"`);
@@ -340,7 +340,7 @@ describe('indexeddb async storage efficiency: document', () => {
     expect(operationsBreakdown).toMatchInlineSnapshot(`
       ""
       1ms | 📖 entries.getMany scope=["sess1","doc-startup-touch-offline-marker","document"] keys=["d"] -> ["d"]
-      47ms | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","doc-startup-touch-offline-marker","document"] put=[] delete=[] touch=["d"]
+      46ms | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","doc-startup-touch-offline-marker","document"] put=[] delete=[] touch=["d"]
       ""
     `);
   });
@@ -388,7 +388,7 @@ describe('indexeddb async storage efficiency: document', () => {
       `);
     expect(mutationOperations).toMatchInlineSnapshot(`
       ""
-      1.045s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","doc-mutation-flow","document"] put=["d"] delete=[] touch=[]
+      1.043s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","doc-mutation-flow","document"] put=["d"] delete=[] touch=[]
       ""
     `);
   });
@@ -443,7 +443,7 @@ describe('indexeddb async storage efficiency: document', () => {
       `);
     expect(refetchOperations).toMatchInlineSnapshot(`
       ""
-      1.855s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","doc-invalidation-flow","document"] put=["d"] delete=[] touch=[]
+      1.853s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","doc-invalidation-flow","document"] put=["d"] delete=[] touch=[]
       ""
     `);
   });

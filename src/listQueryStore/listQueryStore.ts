@@ -1950,8 +1950,10 @@ export function createListQueryStore<
     }
 
     let itemCount = 0;
-    for (const itemQuery of Object.values(store.state.itemQueries)) {
-      if (itemQuery !== null) {
+    const itemQueries = store.state.itemQueries;
+    for (const itemKey in itemQueries) {
+      if (!Object.hasOwn(itemQueries, itemKey)) continue;
+      if (itemQueries[itemKey] !== null) {
         itemCount++;
         if (itemCount > maxItems) return true;
       }
@@ -2238,6 +2240,8 @@ export function createListQueryStore<
     getItemFromStateOrFetch,
     getOrCreateQueryScheduler,
     getOrCreateItemScheduler,
+    getExistingQueryScheduler,
+    getExistingItemScheduler,
     getKnownQueryScheduler,
     getKnownItemScheduler,
     syncRemoteFetchStart,
@@ -2285,7 +2289,6 @@ export function createListQueryStore<
       });
     },
     ({ requests, results, startedAt, duration, droppedItemKeys }) => {
-      pruneItemInvalidationTracking();
       const successfulQueryKeys = requests
         .filter(({ requestId }) => results.get(requestId) === true)
         .map(({ requestId }) => requestId);
@@ -2294,6 +2297,7 @@ export function createListQueryStore<
         const committedItemKeys = successfulQueryKeys.flatMap(
           (queryKey) => store.state.queries[queryKey]?.items ?? [],
         );
+        pruneItemInvalidationTracking(committedItemKeys);
         touchQueries(successfulQueryKeys);
         touchItems(committedItemKeys);
         reannounceInvalidationsDroppedDuringFetch(committedItemKeys, startedAt);
@@ -2347,7 +2351,6 @@ export function createListQueryStore<
       });
     },
     ({ requests, results, startedAt, duration }) => {
-      pruneItemInvalidationTracking();
       if (persistence) {
         for (const { requestId, payload } of requests) {
           // An item loaded with only some fields keeps the other ones restored
@@ -2361,6 +2364,7 @@ export function createListQueryStore<
         .map((request) => ({ itemKey: request.requestId }));
       if (successfulItems.length > 0) {
         const committedItemKeys = successfulItems.map(({ itemKey }) => itemKey);
+        pruneItemInvalidationTracking(committedItemKeys);
         touchItems(committedItemKeys);
         reannounceInvalidationsDroppedDuringFetch(committedItemKeys, startedAt);
         if (shouldScheduleCacheLimitEnforcement()) {
@@ -2459,6 +2463,7 @@ export function createListQueryStore<
       );
     },
     persistence?.restoredItemKeys,
+    getExistingItemScheduler,
   );
 
   if (resolvedPersistentStorageConfig && resolvedOfflineConfig) {
@@ -2938,18 +2943,38 @@ export function createListQueryStore<
     return invalidatedItemKeys;
   }
 
-  function pruneItemInvalidationTracking(): void {
-    for (const [itemKey, pendingFields] of itemPendingInvalidationFields) {
+  function pruneItemInvalidationTrackingForKey(itemKey: string): void {
+    const pendingFields = itemPendingInvalidationFields.get(itemKey);
+    if (pendingFields) {
       const loadedFields = store.state.itemLoadedFields[itemKey];
       const stateInvalidationFields =
         store.state.itemFieldInvalidationFields[itemKey];
+      const stateInvSet =
+        stateInvalidationFields && stateInvalidationFields.length > 6
+          ? new Set(stateInvalidationFields)
+          : undefined;
+      const loadedSet =
+        loadedFields && loadedFields !== '*' && loadedFields.length > 6
+          ? new Set(loadedFields)
+          : undefined;
 
       // Fields reloaded since their invalidation are resolved — unless the
       // state record still lists them as stale (a per-field invalidation on
       // a '*'-loaded item keeps them in `loadedFields`).
       for (const field of pendingFields.keys()) {
-        if (stateInvalidationFields?.includes(field)) continue;
-        if (loadedFields === '*' || (loadedFields?.includes(field) ?? false)) {
+        if (
+          stateInvSet
+            ? stateInvSet.has(field)
+            : (stateInvalidationFields?.includes(field) ?? false)
+        ) {
+          continue;
+        }
+        if (
+          loadedFields === '*' ||
+          (loadedSet
+            ? loadedSet.has(field)
+            : (loadedFields?.includes(field) ?? false))
+        ) {
           pendingFields.delete(field);
         }
       }
@@ -2969,9 +2994,35 @@ export function createListQueryStore<
       }
     }
 
-    // A full-invalidation marker is resolved once the item is fully reloaded
-    // ('*' again); until then it stays so late-mounting hooks keep refetching
-    // their own not-yet-reloaded fields.
+    if (
+      itemsPendingFullInvalidation.has(itemKey) &&
+      store.state.itemLoadedFields[itemKey] === '*'
+    ) {
+      itemsPendingFullInvalidation.delete(itemKey);
+    }
+  }
+
+  function pruneItemInvalidationTracking(
+    onlyItemKeys?: readonly string[],
+  ): void {
+    if (
+      itemPendingInvalidationFields.size === 0 &&
+      itemsPendingFullInvalidation.size === 0
+    ) {
+      return;
+    }
+
+    if (onlyItemKeys) {
+      for (const itemKey of onlyItemKeys) {
+        pruneItemInvalidationTrackingForKey(itemKey);
+      }
+      return;
+    }
+
+    for (const itemKey of itemPendingInvalidationFields.keys()) {
+      pruneItemInvalidationTrackingForKey(itemKey);
+    }
+
     for (const itemKey of itemsPendingFullInvalidation.keys()) {
       if (store.state.itemLoadedFields[itemKey] === '*') {
         itemsPendingFullInvalidation.delete(itemKey);
@@ -3256,13 +3307,16 @@ export function createListQueryStore<
     query: TSFDListQuery<QueryPayload>,
   ): boolean {
     if (queryCacheRuntime.isActive(queryKey)) return true;
-    const scheduler = getOrCreateQueryScheduler(queryKey);
     if (
       query.status === 'loading' ||
       query.status === 'refetching' ||
-      query.status === 'loadingMore' ||
-      scheduler.getFetchIsInProgress()
+      query.status === 'loadingMore'
     ) {
+      return true;
+    }
+    const scheduler = getExistingQueryScheduler(queryKey);
+    if (!scheduler) return false;
+    if (scheduler.getFetchIsInProgress()) {
       return true;
     }
 
@@ -3274,23 +3328,18 @@ export function createListQueryStore<
     itemQuery: TSDFItemQuery<ItemPayload>,
   ): boolean {
     if (itemCacheRuntime.isActive(itemKey)) return true;
-    // Only inspect an existing scheduler: creating one would throw on
-    // list-only stores without a fetchItemFn. Those stores can't have an item
-    // fetch in progress, but mutations can still target their items — those
-    // are tracked in `itemMutationCountsWithoutScheduler` instead.
-    const scheduler = getKnownItemScheduler(itemKey);
-    if (
-      itemQuery.status === 'loading' ||
-      itemQuery.status === 'refetching' ||
-      scheduler?.getFetchIsInProgress()
-    ) {
+    if (itemQuery.status === 'loading' || itemQuery.status === 'refetching') {
+      return true;
+    }
+    if (itemMutationCountsWithoutScheduler.has(itemKey)) return true;
+
+    const scheduler = getExistingItemScheduler(itemKey, itemQuery.payload);
+    if (!scheduler) return false;
+    if (scheduler.getFetchIsInProgress()) {
       return true;
     }
 
-    return (
-      (scheduler?.isMutationInProgress(itemKey) ?? false) ||
-      itemMutationCountsWithoutScheduler.has(itemKey)
-    );
+    return scheduler.isMutationInProgress(itemKey);
   }
 
   function mergeIncomingItemSnapshot(
@@ -3380,7 +3429,10 @@ export function createListQueryStore<
   ): void {
     const currentItemQuery = store.state.itemQueries[message.itemKey];
     const payloadToCleanup = currentItemQuery?.payload;
-    const itemScheduler = getKnownItemScheduler(message.itemKey);
+    const itemScheduler = getExistingItemScheduler(
+      message.itemKey,
+      payloadToCleanup,
+    );
 
     runWithoutBroadcast(() => {
       store.produceState(
@@ -3410,10 +3462,14 @@ export function createListQueryStore<
             delete draft.itemLoadedFields[message.itemKey];
             delete draft.itemFieldInvalidationFields[message.itemKey];
 
-            for (const query of Object.values(draft.queries)) {
-              query.items = query.items.filter(
-                (itemId) => itemId !== message.itemKey,
-              );
+            for (const queryKey in draft.queries) {
+              if (!Object.hasOwn(draft.queries, queryKey)) continue;
+              const query = draft.queries[queryKey];
+              if (!query) continue;
+              const idx = query.items.indexOf(message.itemKey);
+              if (idx !== -1) {
+                query.items.splice(idx, 1);
+              }
             }
           }
         },
@@ -3438,7 +3494,7 @@ export function createListQueryStore<
     if (message.item === null && message.itemQuery === null) {
       cleanupItemStateMetadata(message.itemKey);
     }
-    pruneItemInvalidationTracking();
+    pruneItemInvalidationTracking([message.itemKey]);
     if (cancelledPendingItemFetch) {
       emitRemainingInvalidationFieldsAfterSnapshot(message.itemKey);
     }
@@ -3469,18 +3525,19 @@ export function createListQueryStore<
         message.items.map((item) => [item.itemKey, item]),
       );
 
-      cancelledPendingQueryFetch = getOrCreateQueryScheduler(
-        message.queryKey,
-      ).cancelPendingRequests([message.queryKey], (request) =>
-        querySnapshotSatisfiesPendingQueryFetch(
-          message,
-          snapshotItemsByKey,
-          request,
-        ),
-      );
+      cancelledPendingQueryFetch =
+        getExistingQueryScheduler(message.queryKey)?.cancelPendingRequests(
+          [message.queryKey],
+          (request) =>
+            querySnapshotSatisfiesPendingQueryFetch(
+              message,
+              snapshotItemsByKey,
+              request,
+            ),
+        ) ?? false;
 
       for (const item of message.items) {
-        const itemScheduler = getKnownItemScheduler(item.itemKey);
+        const itemScheduler = getExistingItemScheduler(item.itemKey);
 
         const cancelled = itemScheduler?.cancelPendingRequests(
           [item.itemKey],
@@ -3532,7 +3589,8 @@ export function createListQueryStore<
     });
 
     queryInvalidationWasTriggered.delete(message.queryKey);
-    pruneItemInvalidationTracking();
+    const snapshotItemKeys = message.items.map(({ itemKey }) => itemKey);
+    pruneItemInvalidationTracking(snapshotItemKeys);
     lastQuerySyncVersions.set(
       message.queryKey,
       toBrowserTabsSyncVersion(message, message.consistency),
@@ -3551,7 +3609,7 @@ export function createListQueryStore<
       }
     }
     touchQueries([message.queryKey]);
-    touchItems(message.items.map(({ itemKey }) => itemKey));
+    touchItems(snapshotItemKeys);
     if (shouldScheduleCacheLimitEnforcement()) {
       scheduleCacheLimitEnforcement();
     }
@@ -3575,7 +3633,7 @@ export function createListQueryStore<
 
   function isItemMutationInProgress(itemKey: string): boolean {
     return (
-      getKnownItemScheduler(itemKey)?.isMutationInProgress(itemKey) ?? false
+      getExistingItemScheduler(itemKey)?.isMutationInProgress(itemKey) ?? false
     );
   }
 
@@ -3754,6 +3812,36 @@ export function createListQueryStore<
   }
 
   const sharedQueryItemsCache: SharedQueryItemsCache<ItemState> = new WeakMap();
+  const hasOfflineSupport = Boolean(
+    resolvedPersistentStorageConfig && resolvedOfflineConfig,
+  );
+  const needsOfflineModeSubscription = Boolean(
+    resolvedOfflineConfig || derivedQueries,
+  );
+  const emptyListOfflineEntities: readonly GlobalOfflineEntity[] = [];
+  const emptyListOfflineOverlays: Readonly<
+    Record<string, ListQueryOfflineOverlay<ItemState, ItemPayload>>
+  > = {};
+  const selectIdentity = <T>(state: T) => state;
+  const preloadQueriesForHook = persistence
+    ? (queryKeys: string[]) => persistence.maybeHydrateQueries(queryKeys)
+    : undefined;
+  const preloadQueriesBeforePaint = Boolean(
+    persistence && !persistence.hasAsyncPreload,
+  );
+  const preloadDerivedQueryItemsForHook =
+    persistence && derivedQueries
+      ? (payloads: QueryPayload[]) =>
+          persistence.preloadItemsByDerivedQueryGroup(
+            payloads.map((payload) => derivedQueries.getQueryGroup(payload)),
+          )
+      : undefined;
+  const preloadItemsForHook = persistence
+    ? (itemKeys: string[]) => persistence.maybeHydrateItems(itemKeys)
+    : undefined;
+  const preloadPendingOfflineItemsForHook = persistence?.preloadItems
+    ? (itemKeys: string[]) => persistence.preloadItems(itemKeys)
+    : undefined;
 
   const useMultipleListQueries: ListQueryUseMultipleListQueriesApi<
     ItemState,
@@ -3778,24 +3866,29 @@ export function createListQueryStore<
     QueryPayload,
     QueryMetadata
   >[] {
-    const sessionKey = getSessionKeyForRuntime();
-    const offlineEntities = useOfflineStoreEntities({
-      sessionKey,
-      inactiveScope: id,
-      storeName: resolvedPersistentStorageConfig ? id : undefined,
-    });
-    const isStoreOfflineMode = useIsStoreOfflineMode(sessionKey);
-    const offlineOverlaysSelector = useCallback(
-      (
-        state: Record<string, ListQueryOfflineOverlay<ItemState, ItemPayload>>,
-      ) => {
-        return state;
-      },
-      [],
-    );
-    const offlineOverlays = offlineOverlayStore.useSelector(
-      offlineOverlaysSelector,
-    );
+    let offlineEntities: readonly GlobalOfflineEntity[] =
+      emptyListOfflineEntities;
+    let offlineOverlays: Readonly<
+      Record<string, ListQueryOfflineOverlay<ItemState, ItemPayload>>
+    > = emptyListOfflineOverlays;
+    let isStoreOfflineMode = false;
+
+    if (hasOfflineSupport || needsOfflineModeSubscription) {
+      const sessionKey = getSessionKeyForRuntime();
+      if (hasOfflineSupport) {
+        // oxlint-disable-next-line react-hooks/rules-of-hooks -- hasOfflineSupport is constant for the lifetime of this store instance
+        offlineEntities = useOfflineStoreEntities({
+          sessionKey,
+          inactiveScope: id,
+          storeName: id,
+        });
+        offlineOverlays = offlineOverlayStore.useSelector(selectIdentity);
+      }
+      if (needsOfflineModeSubscription) {
+        // oxlint-disable-next-line react-hooks/rules-of-hooks -- needsOfflineModeSubscription is constant for the lifetime of this store instance
+        isStoreOfflineMode = useIsStoreOfflineMode(sessionKey);
+      }
+    }
 
     return useMultipleListQueriesHook<
       ItemState,
@@ -3811,21 +3904,10 @@ export function createListQueryStore<
       getQueryKey,
       registerActiveQueryRefs,
       touchQueries,
-      getQueryState,
       persistence?.readHydratedQuery,
-      persistence
-        ? (payloads) =>
-            persistence.maybeHydrateQueries(
-              payloads.map((payload) => getQueryKey(payload)),
-            )
-        : undefined,
-      !!persistence && !persistence.hasAsyncPreload,
-      persistence && derivedQueries
-        ? (payloads) =>
-            persistence.preloadItemsByDerivedQueryGroup(
-              payloads.map((payload) => derivedQueries.getQueryGroup(payload)),
-            )
-        : undefined,
+      preloadQueriesForHook,
+      preloadQueriesBeforePaint,
+      preloadDerivedQueryItemsForHook,
       persistence?.readHydratedItem,
       scheduleAutomaticListQueryFetch,
       queryInvalidationWasTriggered,
@@ -3859,7 +3941,6 @@ export function createListQueryStore<
       payload,
       options,
       store,
-      getQueryKey,
       scheduleListQueryFetch,
       useMultipleListQueries,
       persistence ? isQueryRestoredFromStorage : undefined,
@@ -3877,24 +3958,29 @@ export function createListQueryStore<
     items: ListQueryUseMultipleItemsQuery<ItemPayload, QueryMetadata>[],
     options: UseMultipleItemsOptions<ItemState, Selected> = {},
   ): readonly TSFDUseListItemReturn<Selected, ItemPayload, QueryMetadata>[] {
-    const sessionKey = getSessionKeyForRuntime();
-    const offlineEntities = useOfflineStoreEntities({
-      sessionKey,
-      inactiveScope: id,
-      storeName: resolvedPersistentStorageConfig ? id : undefined,
-    });
-    const offlineOverlaysSelector = useCallback(
-      (
-        state: Record<string, ListQueryOfflineOverlay<ItemState, ItemPayload>>,
-      ) => {
-        return state;
-      },
-      [],
-    );
-    const offlineOverlays = offlineOverlayStore.useSelector(
-      offlineOverlaysSelector,
-    );
-    const isStoreOfflineMode = useIsStoreOfflineMode(sessionKey);
+    let offlineEntities: readonly GlobalOfflineEntity[] =
+      emptyListOfflineEntities;
+    let offlineOverlays: Readonly<
+      Record<string, ListQueryOfflineOverlay<ItemState, ItemPayload>>
+    > = emptyListOfflineOverlays;
+    let isStoreOfflineMode = false;
+
+    if (hasOfflineSupport || needsOfflineModeSubscription) {
+      const sessionKey = getSessionKeyForRuntime();
+      if (hasOfflineSupport) {
+        // oxlint-disable-next-line react-hooks/rules-of-hooks -- hasOfflineSupport is constant for the lifetime of this store instance
+        offlineEntities = useOfflineStoreEntities({
+          sessionKey,
+          inactiveScope: id,
+          storeName: id,
+        });
+        offlineOverlays = offlineOverlayStore.useSelector(selectIdentity);
+      }
+      if (needsOfflineModeSubscription) {
+        // oxlint-disable-next-line react-hooks/rules-of-hooks -- needsOfflineModeSubscription is constant for the lifetime of this store instance
+        isStoreOfflineMode = useIsStoreOfflineMode(sessionKey);
+      }
+    }
 
     return useMultipleItemsHook<
       ItemState,
@@ -3911,13 +3997,8 @@ export function createListQueryStore<
       registerActiveStandaloneItems,
       touchItems,
       scheduleAutomaticItemFetch,
-      persistence
-        ? (payloads) =>
-            persistence.maybeHydrateItems(
-              payloads.map((payload) => getItemKey(payload)),
-            )
-        : undefined,
-      !!persistence && !persistence.hasAsyncPreload,
+      preloadItemsForHook,
+      preloadQueriesBeforePaint,
       persistence?.readHydratedItem,
       itemInvalidationWasTriggered,
       itemPendingInvalidationFields,
@@ -4008,10 +4089,8 @@ export function createListQueryStore<
       store,
       registerActiveStandaloneItems,
       touchItems,
-      persistence?.preloadItems
-        ? (itemKeys) => persistence.preloadItems(itemKeys)
-        : undefined,
-      !!persistence && !persistence.hasAsyncPreload,
+      preloadPendingOfflineItemsForHook,
+      preloadQueriesBeforePaint,
       persistence?.readHydratedItem,
       offlineEntities,
       attemptedCreationEntityIds,
@@ -4400,23 +4479,38 @@ export function createListQueryStore<
   };
 
   function getRelatedQueryKeysForItemEntries(
-    itemEntries: { payload: ItemPayload }[],
+    itemEntries: { itemKey: string }[],
   ): string[] {
-    return Array.from(
-      new Set(
-        itemEntries.flatMap(({ payload }) =>
-          getQueriesRelatedToItem(payload).map(({ key }) => key),
-        ),
-      ),
-    );
+    if (itemEntries.length === 0) return [];
+    const targetKeys = new Set<string>();
+    for (const { itemKey } of itemEntries) {
+      targetKeys.add(itemKey);
+    }
+
+    const related: string[] = [];
+    const queries = store.state.queries;
+    for (const queryKey in queries) {
+      if (!Object.hasOwn(queries, queryKey)) continue;
+      const query = queries[queryKey];
+      if (!query) continue;
+
+      for (const qItemKey of query.items) {
+        if (targetKeys.has(qItemKey)) {
+          related.push(queryKey);
+          break;
+        }
+      }
+    }
+    return related;
   }
 
   function touchUpdatedItemEntries(
     itemEntries: { itemKey: string; payload: ItemPayload }[],
+    checkLimits: boolean,
   ): void {
     touchItems(itemEntries.map(({ itemKey }) => itemKey));
     touchQueries(getRelatedQueryKeysForItemEntries(itemEntries));
-    if (shouldScheduleCacheLimitEnforcement()) {
+    if (checkLimits && shouldScheduleCacheLimitEnforcement()) {
       scheduleCacheLimitEnforcement();
     }
   }
@@ -4431,7 +4525,9 @@ export function createListQueryStore<
 
     if (!wasUpdated) return wasUpdated;
 
-    touchUpdatedItemEntries(itemEntries);
+    // `updateItemState` may trigger optimistic list updates that create a new
+    // query when `optimisticListUpdates` is configured; only check limits then.
+    touchUpdatedItemEntries(itemEntries, !!optimisticListUpdates);
 
     return wasUpdated;
   }
@@ -4443,9 +4539,10 @@ export function createListQueryStore<
     loadedFields?: Parameters<typeof addItemToStateBase>[3],
   ): void {
     addItemToStateBase(itemPayload, data, options, loadedFields);
-    touchUpdatedItemEntries([
-      { itemKey: getItemKey(itemPayload), payload: itemPayload },
-    ]);
+    touchUpdatedItemEntries(
+      [{ itemKey: getItemKey(itemPayload), payload: itemPayload }],
+      true,
+    );
   }
 
   function deleteItemState(

@@ -460,9 +460,11 @@ export function createFetchApi<
             fields:
               !existing.fields || !incoming.fields
                 ? undefined
-                : Array.from(
-                    new Set([...existing.fields, ...incoming.fields]),
-                  ).sort(),
+                : existing.fields === incoming.fields
+                  ? existing.fields
+                  : Array.from(
+                      new Set([...existing.fields, ...incoming.fields]),
+                    ).sort(),
           };
         },
         usesRealTimeUpdates,
@@ -484,6 +486,10 @@ export function createFetchApi<
     // If either request asks for all fields, keep "all fields".
     if (!existing.fields || !incoming.fields) {
       return { payload: incoming.payload, fields: undefined };
+    }
+
+    if (existing.fields === incoming.fields) {
+      return { payload: incoming.payload, fields: existing.fields };
     }
 
     return {
@@ -678,6 +684,35 @@ export function createFetchApi<
     });
   }
 
+  function getExistingQueryScheduler(
+    queryKey: string,
+  ): RequestScheduler<QueryFetchPayload<QueryPayload>> | undefined {
+    return querySchedulers.get(queryKey);
+  }
+
+  function getExistingItemScheduler(
+    itemKey: string,
+    payload?: ItemPayload,
+  ): RequestScheduler<ItemFetchData<ItemPayload>> | undefined {
+    const existingItemScheduler = perItemSchedulers.get(itemKey);
+    if (existingItemScheduler) return existingItemScheduler;
+
+    if (useBatchSchedulers) {
+      const resolvedPayload =
+        payload ??
+        itemKeyToPayload.get(itemKey) ??
+        store.state.itemQueries[itemKey]?.payload;
+      if (resolvedPayload !== undefined) {
+        const batchKey = getBatchKeyForPayload(resolvedPayload);
+        if (batchKey !== false) {
+          return batchKeySchedulers.get(batchKey);
+        }
+      }
+    }
+
+    return undefined;
+  }
+
   function getKnownItemScheduler(
     itemKey: string,
   ): RequestScheduler<ItemFetchData<ItemPayload>> | null {
@@ -693,37 +728,13 @@ export function createFetchApi<
     return getOrCreateItemScheduler(itemKey, payload);
   }
 
-  function maybeDisposeBatchScheduler(
-    itemKey: string,
-    payload: ItemPayload,
-  ): void {
-    const batchKey = getBatchKeyForPayload(payload);
-    if (batchKey === false) return;
-
-    const scheduler = batchKeySchedulers.get(batchKey);
-    if (!scheduler) return;
-
-    const hasRelatedItems = Object.values(store.state.itemQueries).some(
-      (itemQuery) => {
-        if (!itemQuery) return false;
-        return getBatchKeyForPayload(itemQuery.payload) === batchKey;
-      },
-    );
-
-    if (!hasRelatedItems) {
-      scheduler.reset();
-      batchKeySchedulers.delete(batchKey);
-    } else {
-      // The shared scheduler is kept for the other items, so the removed
-      // item's pending fetches (e.g. the retry of a fetch aborted by its
-      // delete mutation) must not bring it back
-      scheduler.cancelPendingRequests([itemKey]);
-    }
-  }
-
   function deleteItemFetchResources(
     items: { itemKey: string; payload: ItemPayload }[],
   ): void {
+    if (items.length === 0) return;
+
+    let itemKeysByBatchKey: Map<string, string[]> | undefined;
+
     for (const { itemKey, payload } of items) {
       itemKeyToPayload.delete(itemKey);
       itemInitialFetchStartTime.delete(itemKey);
@@ -734,7 +745,49 @@ export function createFetchApi<
         perItemSchedulers.delete(itemKey);
       }
 
-      maybeDisposeBatchScheduler(itemKey, payload);
+      if (useBatchSchedulers) {
+        const batchKey = getBatchKeyForPayload(payload);
+        if (batchKey !== false && batchKeySchedulers.has(batchKey)) {
+          itemKeysByBatchKey ??= new Map();
+          let keys = itemKeysByBatchKey.get(batchKey);
+          if (!keys) {
+            keys = [];
+            itemKeysByBatchKey.set(batchKey, keys);
+          }
+          keys.push(itemKey);
+        }
+      }
+    }
+
+    if (!itemKeysByBatchKey || itemKeysByBatchKey.size === 0) return;
+
+    // Single pass over itemQueries to find which affected batchKeys still have
+    // surviving items, early-exiting once every affected batchKey is seen.
+    const survivingBatchKeys = new Set<string>();
+    const itemQueries = store.state.itemQueries;
+    for (const existingKey in itemQueries) {
+      if (!Object.hasOwn(itemQueries, existingKey)) continue;
+      const itemQuery = itemQueries[existingKey];
+      if (!itemQuery) continue;
+      const batchKey = getBatchKeyForPayload(itemQuery.payload);
+      if (batchKey !== false && itemKeysByBatchKey.has(batchKey)) {
+        survivingBatchKeys.add(batchKey);
+        if (survivingBatchKeys.size === itemKeysByBatchKey.size) break;
+      }
+    }
+
+    for (const [batchKey, removedKeys] of itemKeysByBatchKey) {
+      const scheduler = batchKeySchedulers.get(batchKey);
+      if (!scheduler) continue;
+
+      if (!survivingBatchKeys.has(batchKey)) {
+        scheduler.reset();
+        batchKeySchedulers.delete(batchKey);
+      } else {
+        // The shared scheduler is kept for the other items, so the removed
+        // items' pending fetches must not bring them back
+        scheduler.cancelPendingRequests(removedKeys);
+      }
     }
   }
 
@@ -1798,6 +1851,8 @@ export function createFetchApi<
     getItemFromStateOrFetch,
     getOrCreateQueryScheduler,
     getOrCreateItemScheduler,
+    getExistingQueryScheduler,
+    getExistingItemScheduler,
     getKnownQueryScheduler,
     getKnownItemScheduler,
     syncRemoteFetchStart,

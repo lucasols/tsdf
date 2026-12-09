@@ -46,6 +46,7 @@ export async function executeBatchFetch<
   const results = new Map<string, boolean>();
 
   // Set loading state for all items
+  const stateBeforeStart = store.state;
   store.produceState(
     (draft) => {
       for (const { requestId: itemId, payload } of requests) {
@@ -61,14 +62,24 @@ export async function executeBatchFetch<
             wasLoaded: false,
           };
         } else {
-          current.status = current.data !== null ? 'refetching' : 'loading';
-          current.payload = klona(payload);
-          current.error = null;
-          current.refetchOnMount = false;
+          const prevItem = stateBeforeStart[itemId];
+          const nextStatus = current.data !== null ? 'refetching' : 'loading';
+          if (current.status !== nextStatus) {
+            current.status = nextStatus;
+          }
+          if (!prevItem || !deepEqual(prevItem.payload, payload)) {
+            current.payload = klona(payload);
+          }
+          if (current.error !== null) {
+            current.error = null;
+          }
+          if (current.refetchOnMount !== false) {
+            current.refetchOnMount = false;
+          }
         }
       }
     },
-    { equalityCheck: deepEqual, action: 'batch-fetch-start' },
+    { action: 'batch-fetch-start' },
   );
 
   // Check for early abort
@@ -133,6 +144,7 @@ export async function executeBatchFetch<
       }
 
       // Process batch results
+      const prevStateForBatch = store.state;
       store.produceState(
         (draft) => {
           for (const { requestId: itemId, payload } of requests) {
@@ -147,10 +159,14 @@ export async function executeBatchFetch<
               results.set(itemId, false);
             } else if (result !== undefined) {
               try {
-                item.data = reusePrevIfEqual(
-                  item.data,
+                const prevData = prevStateForBatch[itemId]?.data ?? null;
+                const nextData = reusePrevIfEqual(
+                  prevData,
                   unwrapMaybeTSDFResult(result),
                 );
+                if (nextData !== prevData) {
+                  item.data = nextData;
+                }
                 item.status = 'success';
                 item.wasLoaded = true;
                 results.set(itemId, true);
@@ -244,12 +260,16 @@ export async function executeBatchFetch<
         return;
       }
 
+      const prevData = store.state[itemId]?.data ?? null;
       store.produceState(
         (draft) => {
           const item = draft[itemId];
           if (!item) return;
 
-          item.data = reusePrevIfEqual(item.data, data);
+          const nextData = reusePrevIfEqual(prevData, data);
+          if (nextData !== prevData) {
+            item.data = nextData;
+          }
           item.status = 'success';
           item.wasLoaded = true;
         },

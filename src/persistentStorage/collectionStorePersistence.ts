@@ -314,6 +314,10 @@ export function setupCollectionPersistence<
   let suppressedPersistedStateFlushes = 0;
   const pendingPreloads = new Map<string, Promise<boolean>>();
   const persistedSnapshotByKey = new Map<string, string>();
+  const lastFlushedItemRefByKey = new Map<
+    string,
+    { data: unknown; payload: unknown }
+  >();
   // The item parsed from each kept snapshot, until the item is restored into
   // the state: a restore reads it once for the persisted fallback shown on the
   // first render and again when it restores the item, and each read would
@@ -567,6 +571,7 @@ export function setupCollectionPersistence<
   function forgetPersistedItem(itemKey: string): void {
     hydratedPersistedKeys.delete(itemKey);
     persistedSnapshotByKey.delete(itemKey);
+    lastFlushedItemRefByKey.delete(itemKey);
     parsedItemBySnapshotKey.delete(itemKey);
     persistedSizeBytesByKey.delete(itemKey);
     knownPersistedKeys?.delete(itemKey);
@@ -1374,6 +1379,21 @@ export function setupCollectionPersistence<
         }
 
         nextPersistedKeys.add(itemKey);
+
+        // Fast-path: Immer preserves object references for unchanged items, so
+        // skip schema conversion and `JSON.stringify` when neither data nor
+        // payload changed since the last flush.
+        const prevRef = lastFlushedItemRefByKey.get(itemKey);
+        if (
+          prevRef !== undefined &&
+          prevRef.data === item.data &&
+          prevRef.payload === item.payload &&
+          previousKnownLocalPersistedKeys.has(itemKey) &&
+          persistedSnapshotByKey.has(itemKey)
+        ) {
+          continue;
+        }
+
         const converted = convertStoreDataForPersistence(item.data, dataSchema);
         if (!converted.ok) {
           config.onPersistentStorageError?.(converted.error);
@@ -1387,6 +1407,10 @@ export function setupCollectionPersistence<
           persistedSnapshotByKey.get(itemKey) === nextSnapshot &&
           previousKnownLocalPersistedKeys.has(itemKey)
         ) {
+          lastFlushedItemRefByKey.set(itemKey, {
+            data: item.data,
+            payload: item.payload,
+          });
           continue;
         }
 
@@ -1586,6 +1610,13 @@ export function setupCollectionPersistence<
         persistedSizeBytesByKey.set(itemKey, entry.sizeBytes);
         hydratedPersistedKeys.add(itemKey);
         syncHydrationMissCache.clear(itemKey);
+        const currentStateItem = state[itemKey];
+        if (currentStateItem?.data) {
+          lastFlushedItemRefByKey.set(itemKey, {
+            data: currentStateItem.data,
+            payload: currentStateItem.payload,
+          });
+        }
       }
       if (previousPersistedKeys !== null) {
         knownPersistedKeys = new Set(previousPersistedKeys);
@@ -1673,6 +1704,8 @@ export function setupCollectionPersistence<
   }
 
   function dispose(): void {
+    persistedSnapshotByKey.clear();
+    lastFlushedItemRefByKey.clear();
     parsedItemBySnapshotKey.clear();
     generation++;
     pendingPreloads.clear();
@@ -1710,6 +1743,7 @@ export function setupCollectionPersistence<
     oldestListedLastAccess = null;
     suppressedPersistedStateFlushes = 0;
     persistedSnapshotByKey.clear();
+    lastFlushedItemRefByKey.clear();
     parsedItemBySnapshotKey.clear();
     persistedSizeBytesByKey.clear();
     hydratedPersistedKeys.clear();

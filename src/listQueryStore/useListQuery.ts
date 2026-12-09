@@ -1,5 +1,5 @@
-import { useMemo } from 'react';
-import { Store, useSubscribeToStore } from 't-state';
+import { useEffect, useMemo } from 'react';
+import { Store } from 't-state';
 import { FetchType, ScheduleFetchResults } from '../requestScheduler';
 import { assertNoRequireFreshDataWithDebouncePayload } from '../utils/payloadDebounce';
 import {
@@ -69,7 +69,6 @@ export function useListQuery<
     debouncePayload,
   }: UseListQueryOptions<ItemState, ItemPayload, SelectedItem>,
   store: Store<TSFDListQueryState<ItemState, QueryPayload, ItemPayload>>,
-  getQueryKey: (params: QueryPayload) => string,
   scheduleListQueryFetch: (
     fetchType: FetchType,
     payload: QueryPayload,
@@ -168,7 +167,7 @@ export function useListQuery<
     [fields, isInvalidPayload, queryResult],
   );
 
-  const queryKey = hasPayload ? getQueryKey(payload) : '';
+  const queryKey = hasPayload ? result.queryKey : '';
   const fetchQuery = hasPayload ? query[0] : undefined;
 
   const [useModifyResult, markRefreshSettled] = useRequireFreshData(
@@ -199,21 +198,23 @@ export function useListQuery<
     },
   );
 
-  useSubscribeToStore(store, ({ observe }) => {
+  useEffect(() => {
     if (!requireFreshData || !hasPayload || !queryKey) {
       return;
     }
 
-    observe
-      .ifSelector((state) => {
-        return state.queries[queryKey]?.status;
-      })
-      .change.then(({ current }) => {
-        if (current === 'success' || current === 'error') {
-          markRefreshSettled();
-        }
-      });
-  });
+    return store.subscribe(({ prev, current }) => {
+      const prevStatus = prev.queries[queryKey]?.status;
+      const currentStatus = current.queries[queryKey]?.status;
+
+      if (
+        prevStatus !== currentStatus &&
+        (currentStatus === 'success' || currentStatus === 'error')
+      ) {
+        markRefreshSettled();
+      }
+    });
+  }, [hasPayload, markRefreshSettled, queryKey, requireFreshData, store]);
 
   return useModifyResult(result);
 }

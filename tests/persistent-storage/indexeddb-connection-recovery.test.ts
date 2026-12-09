@@ -564,12 +564,21 @@ describe('losing the connection in the middle of an operation', () => {
     storage.resume();
     await flushAllTimers();
 
-    // The interrupted attempt got as far as its first item. After one
-    // reconnect the whole batch was handed over again.
+    // The interrupted attempt queued its batch onto the transaction before the
+    // connection died. After one reconnect the whole batch was handed over again.
     expect(
       put.mock.calls.map(([value]) => getPersistedName(value)),
     ).toMatchInlineSnapshot(
-      `['Ada', 'Ada', 'Grace', 'Linus', '(store bookkeeping row)']`,
+      `
+      - 'Ada'
+      - 'Grace'
+      - 'Linus'
+      - '(store bookkeeping row)'
+      - 'Ada'
+      - 'Grace'
+      - 'Linus'
+      - '(store bookkeeping row)'
+    `,
     );
     expect(openDatabase).toHaveBeenCalledTimes(2);
     // Nothing of the aborted attempt is left half-written, every item is there

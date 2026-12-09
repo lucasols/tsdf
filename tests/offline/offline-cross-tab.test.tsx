@@ -777,8 +777,15 @@ test('a tab whose own connectivity check fails stays offline until that check pa
   // the new one, queued behind it because it changes the same document.
   tabARealtimeConnected = true;
   tabAStatus.addMark('realtime connection back');
-  void tabA.queueEdit(3);
+  const nextEdit = tabA.getEnv('doc').apiStore.performMutation({
+    mutation: async () => {
+      await tabA.getEnv('doc').serverMock.delayedSetData(3);
+      return 3;
+    },
+    offline: { operation: 'updateValue', input: { value: 3 } },
+  });
   await advanceTime(5_000);
+  await nextEdit;
   logTabA('after the next edit');
 
   // Tab A goes by its own check like a single tab would: the server ping

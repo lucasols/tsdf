@@ -1,6 +1,6 @@
 import { __LEGIT_CAST__ } from '@ls-stack/utils/saferTyping';
-import { useMemo } from 'react';
-import { Store, useSubscribeToStore } from 't-state';
+import { useEffect, useMemo } from 'react';
+import { Store } from 't-state';
 import { FetchType, ScheduleFetchResults } from '../requestScheduler';
 import { assertNoRequireFreshDataWithDebouncePayload } from '../utils/payloadDebounce';
 import {
@@ -190,21 +190,30 @@ export function useItem<
     },
   );
 
-  useSubscribeToStore(store, ({ observe }) => {
-    if (!requireFreshData || !hasPayload || !result.itemStateKey) {
+  useEffect(() => {
+    const itemKey = result.itemStateKey;
+    if (!requireFreshData || !hasPayload || !itemKey) {
       return;
     }
 
-    observe
-      .ifSelector((state) => {
-        return state.itemQueries[result.itemStateKey]?.status;
-      })
-      .change.then(({ current }) => {
-        if (current === 'success' || current === 'error') {
-          markRefreshSettled();
-        }
-      });
-  });
+    return store.subscribe(({ prev, current }) => {
+      const prevStatus = prev.itemQueries[itemKey]?.status;
+      const currentStatus = current.itemQueries[itemKey]?.status;
+
+      if (
+        prevStatus !== currentStatus &&
+        (currentStatus === 'success' || currentStatus === 'error')
+      ) {
+        markRefreshSettled();
+      }
+    });
+  }, [
+    hasPayload,
+    markRefreshSettled,
+    requireFreshData,
+    result.itemStateKey,
+    store,
+  ]);
 
   return useModifyResult(result);
 }

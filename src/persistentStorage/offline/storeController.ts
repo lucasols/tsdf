@@ -210,7 +210,7 @@ type ActiveSessionState = {
 
 type NamespacePersistenceHandle<T> = Pick<
   ReturnType<typeof createPersistentStorageNamespaceHandle<T>>,
-  'load' | 'listKeys' | 'remove' | 'save'
+  'load' | 'loadMany' | 'listKeys' | 'remove' | 'save'
 >;
 
 const compactOfflineEntitySchema = rc_object({
@@ -998,10 +998,10 @@ export function createOfflineStoreController<
     namespace: NamespacePersistenceHandle<T>,
   ): Promise<Map<string, T>> {
     const keys = await namespace.listKeys();
-    const records = await Promise.all(
-      keys.map((key) => namespace.load(key, { touch: 'never' })),
-    );
     const loadedRecords = new Map<string, T>();
+    if (keys.length === 0) return loadedRecords;
+
+    const records = await namespace.loadMany(keys, { touch: 'never' });
 
     for (const record of records) {
       if (!record) continue;

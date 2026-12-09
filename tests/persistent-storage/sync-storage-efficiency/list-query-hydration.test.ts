@@ -841,8 +841,6 @@ describe('sync storage efficiency: list-query', () => {
       time  |
       0     | 📖 #1 ❌ tsdf._m.r.n:sess1.lq-item-remount-no-cache.li.m
             |    └ (items index)
-      10ms  | 📖 #1 ❌ tsdf._m.r.n:sess1.lq-item-remount-no-cache.li.m
-            |    └ (items index)
             ·
       1.81s | ✍️ #2 ❌->✅ tsdf.sess1.lq-item-remount-no-cache.li."users||1
             |    └ (item data, <"users||1>) | ❌ -> 0.10 kb
@@ -1320,18 +1318,16 @@ describe('sync storage efficiency: list-query', () => {
 
     // Reading or writing the whole manifest once per item made hydration
     // quadratic (30 items took 90 parses and 30 writes): 10x the items must
-    // not mean more manifest work. The one-off startup scan runs when the
-    // first store is created and already parses the 30-item manifest, so that
-    // case reads it from the cache. The 300-item manifest is seeded after the
-    // scan, so its first read parses it once. In both cases the one write
-    // saves the last access time of all the restored items.
+    // not mean more manifest work. Writing the seeded manifest warms the
+    // parsed-manifest cache, so both cases hydrate without reparsing it, and
+    // the single write saves the last access time of all the restored items.
     expect(await countManifestWorkWhileHydrating(30)).toMatchInlineSnapshot(`
       manifestParses: 0
       manifestWrites: 1
       restored: 30
     `);
     expect(await countManifestWorkWhileHydrating(300)).toMatchInlineSnapshot(`
-      manifestParses: 1
+      manifestParses: 0
       manifestWrites: 1
       restored: 300
     `);

@@ -1,5 +1,4 @@
 import { useConst } from '@ls-stack/react-utils/useConst';
-import { useLatestCb } from '@ls-stack/react-utils/useLatestValue';
 import { useTimeout } from '@ls-stack/react-utils/useTimeout';
 import { useEffect, useRef, useState } from 'react';
 
@@ -46,10 +45,12 @@ export function useListItemIsLoading({
     setWillBeRefetched(true);
   }
 
-  const getIsLoadingOrRefetching = useLatestCb(
-    () => listIsLoading || isRefetching,
-  );
-  const latestLoadItemFallback = useLatestCb(loadItemFallback);
+  const latestRef = useRef({
+    isLoadingOrRefetching: listIsLoading || isRefetching,
+    loadItemFallback,
+  });
+  latestRef.current.isLoadingOrRefetching = listIsLoading || isRefetching;
+  latestRef.current.loadItemFallback = loadItemFallback;
 
   useEffect(() => {
     if (isRefetching) {
@@ -68,10 +69,12 @@ export function useListItemIsLoading({
   ]);
 
   useEffect(() => {
+    let resetIgnoreTimeoutId: ReturnType<typeof setTimeout> | undefined;
+
     if (willBeRefetched) {
       callFallbackLoadItemTimeout.call(() => {
-        if (!getIsLoadingOrRefetching()) {
-          latestLoadItemFallback();
+        if (!latestRef.current.isLoadingOrRefetching) {
+          latestRef.current.loadItemFallback();
 
           return;
         }
@@ -81,21 +84,22 @@ export function useListItemIsLoading({
         ignoreSetWillBeRefetched.current = true;
         setWillBeRefetched(false);
 
-        setTimeout(() => {
+        resetIgnoreTimeoutId = setTimeout(() => {
           ignoreSetWillBeRefetched.current = false;
         }, 20);
       });
     }
 
     return () => {
+      if (resetIgnoreTimeoutId !== undefined) {
+        clearTimeout(resetIgnoreTimeoutId);
+      }
       resetWillBeRefetchedTimeout.clear();
       callFallbackLoadItemTimeout.clear();
     };
   }, [
     resetWillBeRefetchedTimeout,
     willBeRefetched,
-    getIsLoadingOrRefetching,
-    latestLoadItemFallback,
     callFallbackLoadItemTimeout,
   ]);
 

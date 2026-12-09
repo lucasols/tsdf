@@ -8,5 +8,14 @@ const keyOptions = { maxSortingDepth: Infinity };
  * (`getCompositeKey` only sorts the keys of the first 3 levels by default).
  */
 export function getPayloadKey(payload: unknown): string {
+  if (typeof payload === 'string') return `"${payload}`;
+  if (
+    typeof payload === 'number' ||
+    typeof payload === 'boolean' ||
+    payload === null ||
+    payload === undefined
+  ) {
+    return `$${payload}`;
+  }
   return getCompositeKey(payload, keyOptions);
 }

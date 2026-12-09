@@ -477,6 +477,8 @@ export async function touchLocalStorageKeyWithThrottle(
   key: string,
   touch: () => boolean | Promise<boolean>,
 ): Promise<void> {
+  if (shouldThrottleLocalStorageTouch(key, Date.now())) return;
+
   await localPersistentStorage.runLocked(async () => {
     const now = Date.now();
     if (shouldThrottleLocalStorageTouch(key, now)) return;
@@ -1940,10 +1942,10 @@ export function createPersistentStorageNamespaceHandle<
     const replaceEntries = async (): Promise<void> => {
       const nextKeys = new Set(entries.map((entry) => entry.key));
       const currentKeys = await listKeys();
-      await commit({
-        removes: currentKeys.filter((key) => !nextKeys.has(key)),
-        upserts: entries,
-      });
+      const removes = currentKeys.filter((key) => !nextKeys.has(key));
+      if (removes.length === 0 && entries.length === 0) return;
+
+      await commit({ removes, upserts: entries });
     };
 
     if (asyncAdapter === null) {

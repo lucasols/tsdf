@@ -58,22 +58,29 @@ export function createListQueryCacheLimits<
   }
 
   function getLiveItemEntries(): LiveItemEntry<ItemPayload>[] {
-    return Object.keys(store.state.items).flatMap((itemKey) => {
-      const item = store.state.items[itemKey];
-      const itemQuery = store.state.itemQueries[itemKey];
+    const entries: LiveItemEntry<ItemPayload>[] = [];
+    const { items, itemQueries } = store.state;
 
-      if (!item || !itemQuery) return [];
+    for (const itemKey in items) {
+      if (!Object.hasOwn(items, itemKey)) continue;
+      const item = items[itemKey];
+      if (!item) continue;
+      const itemQuery = itemQueries[itemKey];
+      if (!itemQuery) continue;
 
-      return [{ itemKey, itemQuery }];
-    });
+      entries.push({ itemKey, itemQuery });
+    }
+
+    return entries;
   }
 
   function deleteQueriesFromState(queryKeys: string[]): void {
     if (queryKeys.length === 0) return;
-    const queryPayloads = queryKeys.flatMap((queryKey) => {
+    const queryPayloads: QueryPayload[] = [];
+    for (const queryKey of queryKeys) {
       const query = store.state.queries[queryKey];
-      return query ? [query.payload] : [];
-    });
+      if (query) queryPayloads.push(query.payload);
+    }
 
     isEnforcingCacheLimits = true;
     try {
@@ -105,11 +112,15 @@ export function createListQueryCacheLimits<
   function deleteItemsFromState(itemKeys: string[]): void {
     if (itemKeys.length === 0) return;
 
-    const itemsToCleanup = itemKeys.flatMap((itemKey) => {
+    const itemsToCleanup: { itemKey: string; payload: ItemPayload }[] = [];
+    const itemPayloads: ItemPayload[] = [];
+    for (const itemKey of itemKeys) {
       const itemQuery = store.state.itemQueries[itemKey];
-      return itemQuery ? [{ itemKey, payload: itemQuery.payload }] : [];
-    });
-    const itemPayloads = itemsToCleanup.map(({ payload }) => payload);
+      if (itemQuery) {
+        itemsToCleanup.push({ itemKey, payload: itemQuery.payload });
+        itemPayloads.push(itemQuery.payload);
+      }
+    }
 
     isEnforcingCacheLimits = true;
     try {
@@ -216,97 +227,111 @@ export function createListQueryCacheLimits<
       return;
     }
 
-    if (maxQueries !== undefined) {
-      const queryEntries = Object.entries(store.state.queries);
-      if (queryEntries.length > maxQueries) {
-        let remainingQueries = queryEntries.length;
-        const queryKeysToEvict = getEvictableQueriesSortedByLastUsed(
-          queryEntries,
-        ).flatMap(([queryKey]) => {
-          if (remainingQueries <= maxQueries) return [];
-          remainingQueries--;
-          return [queryKey];
-        });
+    store.batch(() => {
+      if (maxQueries !== undefined) {
+        const queryEntries = Object.entries(store.state.queries);
+        if (queryEntries.length > maxQueries) {
+          let remainingQueries = queryEntries.length;
+          const queryKeysToEvict: string[] = [];
+          for (const [queryKey] of getEvictableQueriesSortedByLastUsed(
+            queryEntries,
+          )) {
+            if (remainingQueries <= maxQueries) break;
+            remainingQueries--;
+            queryKeysToEvict.push(queryKey);
+          }
 
-        if (queryKeysToEvict.length > 0) {
-          deleteQueriesFromState(queryKeysToEvict);
-          garbageCollectOrphanItems();
-        }
-      }
-    }
-
-    if (maxItems === undefined) return;
-
-    let liveItems = getLiveItemEntries();
-    let liveItemCount = liveItems.length;
-    if (liveItemCount <= maxItems) return;
-
-    const currentQueryEntries = Object.entries(store.state.queries);
-    let referencedItemCounts = buildReferencedItemCounts(currentQueryEntries);
-    const standaloneProtectedItemKeys =
-      getStandaloneProtectedItemKeys(liveItems);
-    const itemPressureQueryEvictions = getEvictableQueriesSortedByLastUsed(
-      currentQueryEntries,
-    ).flatMap(([queryKey]) => {
-      if (liveItemCount <= maxItems) return [];
-
-      const query = store.state.queries[queryKey];
-      if (!query) return [];
-
-      const nextReferencedItemCounts = new Map(referencedItemCounts);
-      let nextLiveItemCount = liveItemCount;
-      let wouldFreeItems = false;
-      for (const itemKey of query.items) {
-        const nextRefCount = (nextReferencedItemCounts.get(itemKey) ?? 0) - 1;
-        if (nextRefCount > 0) {
-          nextReferencedItemCounts.set(itemKey, nextRefCount);
-          continue;
-        }
-
-        nextReferencedItemCounts.delete(itemKey);
-        if (!standaloneProtectedItemKeys.has(itemKey)) {
-          nextLiveItemCount--;
-          wouldFreeItems = true;
+          if (queryKeysToEvict.length > 0) {
+            deleteQueriesFromState(queryKeysToEvict);
+            garbageCollectOrphanItems();
+          }
         }
       }
 
-      if (!wouldFreeItems) return [];
-      referencedItemCounts = nextReferencedItemCounts;
-      liveItemCount = nextLiveItemCount;
-      return [queryKey];
-    });
+      if (maxItems === undefined) return;
 
-    if (itemPressureQueryEvictions.length > 0) {
-      deleteQueriesFromState(itemPressureQueryEvictions);
-      garbageCollectOrphanItems();
-    }
+      let liveItems = getLiveItemEntries();
+      let liveItemCount = liveItems.length;
+      if (liveItemCount <= maxItems) return;
 
-    const referencedItemKeys = getReferencedItemKeysFromQueries();
-    liveItems = getLiveItemEntries();
-    liveItemCount = liveItems.length;
-    if (liveItemCount <= maxItems) return;
+      const currentQueryEntries = Object.entries(store.state.queries);
+      const referencedItemCounts =
+        buildReferencedItemCounts(currentQueryEntries);
+      const standaloneProtectedItemKeys =
+        getStandaloneProtectedItemKeys(liveItems);
+      const itemPressureQueryEvictions: string[] = [];
 
-    const standaloneItemKeysToEvict = liveItems
-      .filter(({ itemKey, itemQuery }) => {
-        return (
-          !referencedItemKeys.has(itemKey) &&
-          !isStandaloneItemProtectedFromEviction(itemKey, itemQuery)
-        );
-      })
-      .sort(
+      for (const [queryKey, query] of getEvictableQueriesSortedByLastUsed(
+        currentQueryEntries,
+      )) {
+        if (liveItemCount <= maxItems) break;
+
+        let wouldFreeItems = false;
+        for (const itemKey of query.items) {
+          if (
+            referencedItemCounts.get(itemKey) === 1 &&
+            !standaloneProtectedItemKeys.has(itemKey)
+          ) {
+            wouldFreeItems = true;
+            break;
+          }
+        }
+
+        if (!wouldFreeItems) continue;
+
+        for (const itemKey of query.items) {
+          const nextRefCount = (referencedItemCounts.get(itemKey) ?? 0) - 1;
+          if (nextRefCount > 0) {
+            referencedItemCounts.set(itemKey, nextRefCount);
+            continue;
+          }
+
+          referencedItemCounts.delete(itemKey);
+          if (!standaloneProtectedItemKeys.has(itemKey)) {
+            liveItemCount--;
+          }
+        }
+
+        itemPressureQueryEvictions.push(queryKey);
+      }
+
+      if (itemPressureQueryEvictions.length > 0) {
+        deleteQueriesFromState(itemPressureQueryEvictions);
+        garbageCollectOrphanItems();
+      }
+
+      const referencedItemKeys = getReferencedItemKeysFromQueries();
+      liveItems = getLiveItemEntries();
+      liveItemCount = liveItems.length;
+      if (liveItemCount <= maxItems) return;
+
+      const standaloneCandidates: LiveItemEntry<ItemPayload>[] = [];
+      for (const entry of liveItems) {
+        if (
+          !referencedItemKeys.has(entry.itemKey) &&
+          !isStandaloneItemProtectedFromEviction(entry.itemKey, entry.itemQuery)
+        ) {
+          standaloneCandidates.push(entry);
+        }
+      }
+
+      standaloneCandidates.sort(
         ({ itemKey: itemKeyA }, { itemKey: itemKeyB }) =>
           itemCacheRuntime.getLastUsed(itemKeyA) -
           itemCacheRuntime.getLastUsed(itemKeyB),
-      )
-      .flatMap(({ itemKey }) => {
-        if (liveItemCount <= maxItems) return [];
-        liveItemCount--;
-        return [itemKey];
-      });
+      );
 
-    if (standaloneItemKeysToEvict.length > 0) {
-      deleteItemsFromState(standaloneItemKeysToEvict);
-    }
+      const standaloneItemKeysToEvict: string[] = [];
+      for (const { itemKey } of standaloneCandidates) {
+        if (liveItemCount <= maxItems) break;
+        liveItemCount--;
+        standaloneItemKeysToEvict.push(itemKey);
+      }
+
+      if (standaloneItemKeysToEvict.length > 0) {
+        deleteItemsFromState(standaloneItemKeysToEvict);
+      }
+    });
   }
 
   return { enforceCacheLimits };

@@ -1,5 +1,4 @@
-import { useOnChange } from '@ls-stack/react-utils/useOnChange';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 /** Detects when a list item has been deleted by tracking transitions from
  * existing to non-existing state. Does not trigger during initial loading —
@@ -20,17 +19,24 @@ export function useListItemIsDeleted({
   onDelete?: () => void;
 }): boolean {
   const [isDeleted, setIsDeleted] = useState<string | undefined>();
+  const prevRef = useRef<{ itemExists: boolean; itemId: string } | null>(null);
+  const latestRef = useRef({ listIsLoading, onDelete });
+  latestRef.current.listIsLoading = listIsLoading;
+  latestRef.current.onDelete = onDelete;
 
-  useOnChange({ itemExists, itemId }, ({ current, prev }) => {
-    if (listIsLoading || !prev || prev.itemId !== current.itemId) return;
+  useEffect(() => {
+    const prev = prevRef.current;
+    prevRef.current = { itemExists, itemId };
 
-    const wasItemDeleted = !current.itemExists && !!prev.itemExists;
-
-    if (wasItemDeleted) {
-      onDelete?.();
-      setIsDeleted(current.itemId);
+    if (latestRef.current.listIsLoading || !prev || prev.itemId !== itemId) {
+      return;
     }
-  });
+
+    if (!itemExists && prev.itemExists) {
+      latestRef.current.onDelete?.();
+      setIsDeleted(itemId);
+    }
+  }, [itemExists, itemId]);
 
   return isDeleted === itemId;
 }

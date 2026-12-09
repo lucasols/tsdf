@@ -19,7 +19,9 @@ export function createCollectionCacheLimits<
     itemKey: string,
     item: TSFDCollectionItem<ItemState, ItemPayload>,
   ) => boolean,
-  cleanupItemResources: (itemKey: string, payload: ItemPayload) => void,
+  cleanupItemsResources: (
+    items: { itemKey: string; payload: ItemPayload }[],
+  ) => void,
   onStateCleanup:
     | ((cleanup: CollectionStateCleanup<ItemPayload>) => void)
     | undefined,
@@ -29,19 +31,33 @@ export function createCollectionCacheLimits<
   function enforceCacheLimits(): void {
     if (maxItems === undefined || isEnforcingCacheLimits) return;
 
-    const cachedItems = Object.entries(store.state).flatMap(([itemKey, item]) =>
-      item !== null ? ([[itemKey, item]] as const) : [],
-    );
+    const state = store.state;
+    const cachedItems: [string, TSFDCollectionItem<ItemState, ItemPayload>][] =
+      [];
+    for (const itemKey in state) {
+      if (!Object.hasOwn(state, itemKey)) continue;
+      const item = state[itemKey];
+      if (item !== null && item !== undefined) {
+        cachedItems.push([itemKey, item]);
+      }
+    }
 
     if (cachedItems.length <= maxItems) return;
 
-    const evictionCandidates = cachedItems
-      .filter(([itemKey, item]) => !isProtectedFromEviction(itemKey, item))
-      .sort(
-        ([itemKeyA], [itemKeyB]) =>
-          itemCacheRuntime.getLastUsed(itemKeyA) -
-          itemCacheRuntime.getLastUsed(itemKeyB),
-      );
+    const evictionCandidates: [
+      string,
+      TSFDCollectionItem<ItemState, ItemPayload>,
+    ][] = [];
+    for (const entry of cachedItems) {
+      if (!isProtectedFromEviction(entry[0], entry[1])) {
+        evictionCandidates.push(entry);
+      }
+    }
+    evictionCandidates.sort(
+      ([itemKeyA], [itemKeyB]) =>
+        itemCacheRuntime.getLastUsed(itemKeyA) -
+        itemCacheRuntime.getLastUsed(itemKeyB),
+    );
 
     let remainingItems = cachedItems.length;
     const itemsToEvict: { itemKey: string; payload: ItemPayload }[] = [];
@@ -68,9 +84,7 @@ export function createCollectionCacheLimits<
       isEnforcingCacheLimits = false;
     }
 
-    for (const { itemKey, payload } of itemsToEvict) {
-      cleanupItemResources(itemKey, payload);
-    }
+    cleanupItemsResources(itemsToEvict);
 
     onStateCleanup?.({
       reason: 'cacheLimitEviction',

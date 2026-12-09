@@ -1,8 +1,4 @@
-import { useOnEvtmitterEvent } from '@evtmitter/react';
-import { useConst } from '@ls-stack/react-utils/useConst';
-import { useOnChange } from '@ls-stack/react-utils/useOnChange';
-import { evtmitter } from 'evtmitter';
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { RequireFreshData } from './storeShared';
 
 type RequireFreshDataResultModifier = <
@@ -22,10 +18,6 @@ export function useRequireFreshData(
    */
   forceFetch: (skipRefresh: () => void) => void,
 ): readonly [RequireFreshDataResultModifier, () => void] {
-  const refreshSettledEvtEmitter = useConst(() =>
-    evtmitter<{ refreshSettled: boolean }>(),
-  );
-
   // `true` requires one settled refresh per mount, while `'ifFromStorage'`
   // tracks it per target so switching to other restored data waits again
   const [settledKey, setSettledKey] = useState<string | null>(null);
@@ -36,28 +28,33 @@ export function useRequireFreshData(
     (requireFreshData === 'ifFromStorage' && isRestoredFromStorage);
   const waitsForRefresh = required && isWaitingForRefresh && enabled;
 
-  useOnChange(
-    waitsForRefresh && (requireFreshData === true || targetKey),
-    ({ current }) => {
-      if (current !== false) {
-        // the skip can be reported after the target changed, so it settles
-        // the target the fetch was scheduled for
-        const scheduledKey = targetKey;
-        forceFetch(() => setSettledKey(scheduledKey));
-      }
-    },
-    { callOnMount: true },
-  );
+  const latestRef = useRef({ required, enabled, targetKey, forceFetch });
+  latestRef.current.required = required;
+  latestRef.current.enabled = enabled;
+  latestRef.current.targetKey = targetKey;
+  latestRef.current.forceFetch = forceFetch;
 
-  useOnEvtmitterEvent(
-    refreshSettledEvtEmitter,
-    'refreshSettled',
-    ({ payload: refreshSettled }) => {
-      if (required && enabled && refreshSettled) {
-        setSettledKey(targetKey);
-      }
-    },
-  );
+  const triggerValue = waitsForRefresh
+    ? requireFreshData === true
+      ? true
+      : targetKey
+    : false;
+
+  useEffect(() => {
+    if (triggerValue === false) return;
+
+    // the skip can be reported after the target changed, so it settles
+    // the target the fetch was scheduled for
+    const scheduledKey = latestRef.current.targetKey;
+    latestRef.current.forceFetch(() => setSettledKey(scheduledKey));
+  }, [triggerValue]);
+
+  const markRefreshSettled = useCallback(() => {
+    const current = latestRef.current;
+    if (current.required && current.enabled) {
+      setSettledKey(current.targetKey);
+    }
+  }, []);
 
   function useModifyResult<T extends { isLoading: boolean; status: string }>(
     result: T,
@@ -70,10 +67,7 @@ export function useRequireFreshData(
     );
   }
 
-  return [
-    useModifyResult,
-    () => refreshSettledEvtEmitter.emit('refreshSettled', true),
-  ] as const;
+  return [useModifyResult, markRefreshSettled] as const;
 }
 
 function useGetModifyResult<T extends { isLoading: boolean; status: string }>(

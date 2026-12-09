@@ -959,4 +959,49 @@ describe('partial resources: realtime invalidations keep the scheduler throttle'
     expect(ageHook.result.current.data?.age).toBe(11);
     expect(nameHook.result.current.data?.name).toBe('Renamed');
   });
+
+  test('invalidating multiple queries via invalidateQueryAndItems notifies store subscribers once', async () => {
+    const env = createListQueryStoreTestEnv(
+      {
+        users: [{ id: 1, name: 'User 1' }],
+        products: [{ id: 1, name: 'Product 1' }],
+        orders: [{ id: 1, name: 'Order 1' }],
+      },
+      {
+        testScenario: { loaded: { tables: ['users', 'products', 'orders'] } },
+        usesRealTimeUpdates: true,
+      },
+    );
+
+    let stateNotifications = 0;
+    const unsubscribe = env.store.subscribe(() => {
+      stateNotifications += 1;
+    });
+
+    // Invalidate all three loaded queries at once while unmounted (no active
+    // fetch starts immediately) so every query marks `refetchOnMount`.
+    act(() => {
+      env.apiStore.invalidateQueryAndItems({
+        queryPayload: () => true,
+        itemPayload: false,
+        type: 'highPriority',
+      });
+    });
+
+    unsubscribe();
+
+    // All three queries should be marked for refetch in a single batched state
+    // update rather than emitting one store notification per query.
+    expect({
+      stateNotifications,
+      refetchOnMountFlags: [
+        env.apiStore.getQueryState({ tableId: 'users' })?.refetchOnMount,
+        env.apiStore.getQueryState({ tableId: 'products' })?.refetchOnMount,
+        env.apiStore.getQueryState({ tableId: 'orders' })?.refetchOnMount,
+      ],
+    }).toMatchInlineSnapshot(`
+      refetchOnMountFlags: ['highPriority', 'highPriority', 'highPriority']
+      stateNotifications: 1
+    `);
+  });
 });

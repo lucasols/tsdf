@@ -1,6 +1,5 @@
 import { useOnEvtmitterEvent } from '@evtmitter/react';
 import { useConst } from '@ls-stack/react-utils/useConst';
-import { useDebouncedValue } from '@ls-stack/react-utils/useDebouncedValue';
 import { deepEqual } from '@ls-stack/utils/deepEqual';
 import { __LEGIT_CAST__ } from '@ls-stack/utils/saferTyping';
 import { type Emitter } from 'evtmitter';
@@ -27,10 +26,7 @@ import {
   tryClaimAutomaticFetchSlot,
   type AutomaticFetchRetryState,
 } from '../utils/automaticFetchPolicy';
-import {
-  getPayloadDebounceOptions,
-  shouldDebouncePayload,
-} from '../utils/payloadDebounce';
+import { useDebouncedFetchQueries } from '../utils/payloadDebounce';
 import {
   type PayloadDebounce,
   ValidPayload,
@@ -93,9 +89,6 @@ export function useMultipleItems<
   store: Store<TSFDCollectionState<ItemState, ItemPayload>>,
   events: Emitter<CollectionStoreEvents>,
   getItemKey: (params: ItemPayload) => string,
-  getItemState: (
-    payload: ItemPayload,
-  ) => TSFDCollectionItem<ItemState, ItemPayload> | null | undefined,
   readFallbackItemState:
     | ((
         itemKey: string,
@@ -103,7 +96,7 @@ export function useMultipleItems<
     | undefined,
   registerActiveItems: (itemKeys: string[]) => () => void,
   touchItems: (itemKeys: string[]) => void,
-  preloadItems: ((payloads: ItemPayload[]) => Promise<boolean[]>) | undefined,
+  preloadItems: ((itemKeys: string[]) => Promise<boolean[]>) | undefined,
   preloadItemsBeforePaint: boolean,
   scheduleAutomaticFetch: (fetchType: FetchType, payload: ItemPayload) => void,
   invalidationWasTriggered: Set<string>,
@@ -174,15 +167,10 @@ export function useMultipleItems<
 
   useRegisterActiveKeys(activeItemKeys, registerActiveItems, touchItems);
 
-  const shouldDebounceFetchQueries = shouldDebouncePayload(debouncePayload);
-  const [debouncedFetchQueriesWithId] = useDebouncedValue(
+  const fetchQueriesWithId = useDebouncedFetchQueries(
     queriesWithId,
-    shouldDebounceFetchQueries ? (debouncePayload?.ms ?? 0) : 0,
-    getPayloadDebounceOptions(debouncePayload),
+    debouncePayload,
   );
-  const fetchQueriesWithId = shouldDebounceFetchQueries
-    ? debouncedFetchQueriesWithId
-    : queriesWithId;
 
   const offlineEntitiesByKey = useMemo(
     () => createOfflineEntityLookup(offlineEntities),
@@ -286,72 +274,77 @@ export function useMultipleItems<
   );
 
   const visibleStoreState = useMemo(() => {
-    return storeState.map(
-      (
-        result,
-        index,
-      ): TSFDUseCollectionItemReturn<Selected, ItemPayload, QueryMetadata> => {
-        const query = queriesWithId[index];
-        if (result.status !== 'loading' && result.status !== 'idle') {
-          return result;
-        }
+    if (!readFallbackItemState) return storeState;
 
-        if (query && readFallbackItemState) {
-          const fallbackItem = readFallbackItemState(query.itemKey);
-          const overlay = activeOfflineOverlays[result.itemStateKey];
-          const hasOverlay = overlay !== undefined;
-          const fallbackData = hasOverlay
-            ? overlay.data
-            : (fallbackItem?.data ?? null);
-          const fallbackPayload =
-            overlay?.payload ?? fallbackItem?.payload ?? query.payload;
+    let mapped:
+      | TSFDUseCollectionItemReturn<Selected, ItemPayload, QueryMetadata>[]
+      | undefined;
 
-          if (hasOverlay ? overlay.data === null : fallbackItem === null) {
-            return {
-              itemStateKey: result.itemStateKey,
-              status: 'deleted',
-              data: selector
-                ? selector(null)
-                : // WORKAROUND: Runtime selector presence does not narrow Selected, so the deleted fallback still has to express null through the caller's generic.
-                  __LEGIT_CAST__<Selected, null>(null),
-              error: null,
-              payload: query.omitPayload ? undefined : query.payload,
-              isLoading: false,
-              pendingSync: getIsPendingOfflineSync(
-                offlineEntitiesByKey.get(result.itemStateKey),
-              ),
-              queryMetadata: result.queryMetadata,
-            };
+    for (let index = 0; index < storeState.length; index++) {
+      const result = storeState[index];
+      if (!result) continue;
+
+      const query = queriesWithId[index];
+      let nextResult = result;
+
+      if (query && (result.status === 'loading' || result.status === 'idle')) {
+        const fallbackItem = readFallbackItemState(query.itemKey);
+        const overlay = activeOfflineOverlays[result.itemStateKey];
+        const hasOverlay = overlay !== undefined;
+        const fallbackData = hasOverlay
+          ? overlay.data
+          : (fallbackItem?.data ?? null);
+        const fallbackPayload =
+          overlay?.payload ?? fallbackItem?.payload ?? query.payload;
+
+        if (hasOverlay ? overlay.data === null : fallbackItem === null) {
+          nextResult = {
+            itemStateKey: result.itemStateKey,
+            status: 'deleted',
+            data: selector
+              ? selector(null)
+              : // WORKAROUND: Runtime selector presence does not narrow Selected, so the deleted fallback still has to express null through the caller's generic.
+                __LEGIT_CAST__<Selected, null>(null),
+            error: null,
+            payload: query.omitPayload ? undefined : query.payload,
+            isLoading: false,
+            pendingSync: getIsPendingOfflineSync(
+              offlineEntitiesByKey.get(result.itemStateKey),
+            ),
+            queryMetadata: result.queryMetadata,
+          };
+        } else if (fallbackItem || hasOverlay) {
+          let status = fallbackItem?.status ?? 'success';
+
+          if (!query.returnRefetchingStatus && status === 'refetching') {
+            status = 'success';
           }
 
-          if (fallbackItem || hasOverlay) {
-            let status = fallbackItem?.status ?? 'success';
-
-            if (!query.returnRefetchingStatus && status === 'refetching') {
-              status = 'success';
-            }
-
-            return {
-              itemStateKey: result.itemStateKey,
-              status,
-              data: selector
-                ? selector(fallbackData)
-                : // WORKAROUND: Runtime selector presence does not narrow Selected, so fallback item data still has to flow through the caller's generic unchanged.
-                  __LEGIT_CAST__<Selected, ItemState | null>(fallbackData),
-              error: fallbackItem?.error ?? null,
-              payload: query.omitPayload ? undefined : fallbackPayload,
-              isLoading: status === 'loading',
-              pendingSync: getIsPendingOfflineSync(
-                offlineEntitiesByKey.get(result.itemStateKey),
-              ),
-              queryMetadata: result.queryMetadata,
-            };
-          }
+          nextResult = {
+            itemStateKey: result.itemStateKey,
+            status,
+            data: selector
+              ? selector(fallbackData)
+              : // WORKAROUND: Runtime selector presence does not narrow Selected, so fallback item data still has to flow through the caller's generic unchanged.
+                __LEGIT_CAST__<Selected, ItemState | null>(fallbackData),
+            error: fallbackItem?.error ?? null,
+            payload: query.omitPayload ? undefined : fallbackPayload,
+            isLoading: status === 'loading',
+            pendingSync: getIsPendingOfflineSync(
+              offlineEntitiesByKey.get(result.itemStateKey),
+            ),
+            queryMetadata: result.queryMetadata,
+          };
         }
+      }
 
-        return result;
-      },
-    );
+      if (nextResult !== result) {
+        mapped ??= storeState.slice();
+        mapped[index] = nextResult;
+      }
+    }
+
+    return mapped ?? storeState;
   }, [
     activeOfflineOverlays,
     offlineEntitiesByKey,
@@ -425,7 +418,7 @@ export function useMultipleItems<
       return;
     }
 
-    void preloadItems(fetchQueriesWithId.map(({ payload }) => payload));
+    void preloadItems(fetchQueriesWithId.map(({ itemKey }) => itemKey));
   }, [fetchQueriesWithId, preloadItems, preloadItemsBeforePaint]);
 
   useEffect(() => {
@@ -437,7 +430,7 @@ export function useMultipleItems<
         preloadItems &&
         fetchQueriesWithId.length > 0
       ) {
-        await preloadItems(fetchQueriesWithId.map(({ payload }) => payload));
+        await preloadItems(fetchQueriesWithId.map(({ itemKey }) => itemKey));
         if (effectState.cancelled) return;
       }
 
@@ -455,7 +448,7 @@ export function useMultipleItems<
         if (isOffScreen) continue;
 
         if (itemId) {
-          const itemState = getItemState(payload);
+          const itemState = store.state[itemId];
           const requiredFetch = !itemState?.wasLoaded;
           // A fetch owed via `refetchOnMount` inherits the tracked
           // invalidation priority, which the scheduler may delay (e.g.
@@ -510,11 +503,11 @@ export function useMultipleItems<
   }, [
     automaticRetryState,
     fetchQueriesWithId,
-    getItemState,
     ignoreItemsInRefetchOnMount,
     preloadItems,
     preloadItemsBeforePaint,
     scheduleAutomaticFetch,
+    store,
   ]);
 
   return visibleStoreState;

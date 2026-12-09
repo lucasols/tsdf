@@ -4,15 +4,29 @@ import type {
   ItemOfflineState,
 } from './types';
 
+const emptyGlobalEntityLookup: ReadonlyMap<string, GlobalOfflineEntity> =
+  new Map();
+const globalEntityLookupByEntities = new WeakMap<
+  readonly GlobalOfflineEntity[],
+  ReadonlyMap<string, GlobalOfflineEntity>
+>();
+const emptyActiveOfflineOverlays: Record<string, never> = {};
+
 export function createOfflineEntityLookup(
   entities: readonly GlobalOfflineEntity[],
 ): ReadonlyMap<string, GlobalOfflineEntity> {
+  if (entities.length === 0) return emptyGlobalEntityLookup;
+
+  const cached = globalEntityLookupByEntities.get(entities);
+  if (cached) return cached;
+
   const entitiesByKey = new Map<string, GlobalOfflineEntity>();
 
   for (const entity of entities) {
     entitiesByKey.set(entity.entityKey, entity);
   }
 
+  globalEntityLookupByEntities.set(entities, entitiesByKey);
   return entitiesByKey;
 }
 
@@ -131,13 +145,20 @@ export function filterActiveOfflineOverlays<Overlay>(
   entitiesByKey: ReadonlyMap<string, GlobalOfflineEntity>,
   overlays: Readonly<Record<string, Overlay>>,
 ): Record<string, Overlay> {
-  const result: Record<string, Overlay> = {};
+  if (entitiesByKey.size === 0) return emptyActiveOfflineOverlays;
 
-  for (const [entityKey, overlay] of Object.entries(overlays)) {
+  let result: Record<string, Overlay> | undefined;
+
+  for (const entityKey in overlays) {
+    if (!Object.hasOwn(overlays, entityKey)) continue;
     if (getIsPendingOfflineSync(entitiesByKey.get(entityKey))) {
-      result[entityKey] = overlay;
+      result ??= {};
+      const overlay = overlays[entityKey];
+      if (overlay !== undefined) {
+        result[entityKey] = overlay;
+      }
     }
   }
 
-  return result;
+  return result ?? emptyActiveOfflineOverlays;
 }

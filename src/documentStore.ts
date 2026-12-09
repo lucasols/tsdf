@@ -13,7 +13,7 @@ import { evtmitter, type Emitter } from 'evtmitter';
 import { klona } from 'klona/json';
 import { useCallback, useContext, useEffect, useMemo } from 'react';
 import { Result, type Result as ResultType } from 't-result';
-import { Store, useSubscribeToStore } from 't-state';
+import { Store } from 't-state';
 import { useListItem as useListItemBase } from './hooks/useListItem';
 import { useListItemIsDeleted as useListItemIsDeletedBase } from './hooks/useListItemIsDeleted';
 import { useListItemIsLoading as useListItemIsLoadingBase } from './hooks/useListItemIsLoading';
@@ -1380,7 +1380,7 @@ export function createDocumentStore<
   ): boolean {
     if (!store.state.data) return false;
 
-    store.produceState(
+    const didUpdate = store.produceState(
       (draft) => {
         if (!draft.data) return;
 
@@ -1394,7 +1394,9 @@ export function createDocumentStore<
 
     if (remoteApplyDepth === 0) {
       scheduler.setLastFetchStartTimeForRequest(DOC_REQUEST_ID, 0);
-      publishDocumentSnapshot();
+      if (didUpdate) {
+        publishDocumentSnapshot();
+      }
     }
 
     return true;
@@ -1718,6 +1720,15 @@ export function createDocumentStore<
     return result;
   }
 
+  const hasOfflineSupport = Boolean(
+    resolvedPersistentStorageConfig && resolvedOfflineConfig,
+  );
+  const defaultLoadItemFallback = () => {
+    invalidateData();
+  };
+  const emptyDocOfflineEntities: readonly GlobalOfflineEntity[] = [];
+  const selectIdentity = <T>(state: T) => state;
+
   function useDocument<Selected = State | null>({
     selector,
     isOffScreen: isOffScreenProp,
@@ -1754,21 +1765,22 @@ export function createDocumentStore<
     /** Returns `refetching` instead of keeping `loaded` status during refetches. */
     returnRefetchingStatus?: boolean;
   } = {}) {
-    const offlineEntities = useOfflineStoreEntities({
-      sessionKey: getSessionKeyForRuntime(),
-      inactiveScope: id,
-      storeName: resolvedPersistentStorageConfig ? id : undefined,
-    });
+    let offlineEntities: readonly GlobalOfflineEntity[] =
+      emptyDocOfflineEntities;
+    let offlineOverlay: DocumentOfflineOverlay<State> = null;
+
+    if (hasOfflineSupport) {
+      // oxlint-disable-next-line react-hooks/rules-of-hooks -- hasOfflineSupport is constant for the lifetime of this store instance
+      offlineEntities = useOfflineStoreEntities({
+        sessionKey: getSessionKeyForRuntime(),
+        inactiveScope: id,
+        storeName: id,
+      });
+      offlineOverlay = offlineOverlayStore.useSelector(selectIdentity);
+    }
     const offlineEntitiesByKey = useMemo(
       () => createOfflineEntityLookup(offlineEntities),
       [offlineEntities],
-    );
-    const offlineOverlaySelector = useCallback(
-      (state: DocumentOfflineOverlay<State>) => state,
-      [],
-    );
-    const offlineOverlay = offlineOverlayStore.useSelector(
-      offlineOverlaySelector,
     );
     const isOffScreenFromContext = useContext(IsOffScreenContext);
     const disabled = disabledProp ?? isOffScreenProp ?? isOffScreenFromContext;
@@ -1832,7 +1844,7 @@ export function createDocumentStore<
         DOC_TARGET_KEY,
         store.state.status,
       );
-    }, [automaticRetryState, disabled, storeState]);
+    }, [automaticRetryState, disabled, storeState.status]);
 
     useOnEvtmitterEvent(events, 'invalidateData', ({ payload: priority }) => {
       if (disabled) return;
@@ -1920,15 +1932,18 @@ export function createDocumentStore<
       },
     );
 
-    useSubscribeToStore(store, ({ observe }) => {
-      observe
-        .ifSelector((state) => state.status)
-        .change.then(({ current }) => {
-          if (current === 'success' || current === 'error') {
-            markRefreshSettled();
-          }
-        });
-    });
+    useEffect(() => {
+      if (!requireFreshData || disabled) return;
+
+      return store.subscribe(({ prev, current }) => {
+        if (
+          prev.status !== current.status &&
+          (current.status === 'success' || current.status === 'error')
+        ) {
+          markRefreshSettled();
+        }
+      });
+    }, [disabled, markRefreshSettled, requireFreshData]);
 
     return useModifyResult(storeState);
   }
@@ -1966,7 +1981,7 @@ export function createDocumentStore<
       isRefetching,
       listIsLoading,
       itemExists,
-      loadItemFallback: loadItemFallback ?? (() => invalidateData()),
+      loadItemFallback: loadItemFallback ?? defaultLoadItemFallback,
     });
   }
 
@@ -2040,7 +2055,7 @@ export function createDocumentStore<
       isRefetching,
       listIsLoading,
       itemExists,
-      loadItemFallback: loadItemFallback ?? (() => invalidateData()),
+      loadItemFallback: loadItemFallback ?? defaultLoadItemFallback,
       data: doc.data,
       onDelete,
     });

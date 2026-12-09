@@ -111,8 +111,8 @@ describe('indexeddb async storage efficiency: list-query', () => {
       12.013s | 📖 scope-state entries+namespacePolicies scope=["sess1","list-query-expiration","listQuery.query"] -> keys=2 exists=yes valid=yes
       12.015s | 🗑️ tx(entries, namespacePolicies).delete scope=["sess1","list-query-expiration","listQuery.item"] keys=["\\"expired-users||1"]
       12.018s | 🗑️ tx(entries, namespacePolicies).delete scope=["sess1","list-query-expiration","listQuery.query"] keys=["{tableId:\\"expired-users\\"}"]
-      12.021s | ✍️ tx(entries, namespacePolicies).persistScopeState scope=["sess1","list-query-expiration","listQuery.item"] keys=1
-      12.024s | ✍️ tx(entries, namespacePolicies).persistScopeState scope=["sess1","list-query-expiration","listQuery.query"] keys=1
+      12.02s | ✍️ tx(entries, namespacePolicies).persistScopeState scope=["sess1","list-query-expiration","listQuery.item"] keys=1
+      12.022s | ✍️ tx(entries, namespacePolicies).persistScopeState scope=["sess1","list-query-expiration","listQuery.query"] keys=1
       ""
     `);
     expect(await getIndexedDbStructureSnapshot(mockAdapter))
@@ -248,7 +248,7 @@ describe('indexeddb async storage efficiency: list-query', () => {
       12.006s | 🗂️ scan(entries.bySession, namespacePolicies.bySession) session=* -> [["sess1","lq-startup-max-queries","listQuery.query"]]
       12.011s | 📖 scope-state entries+namespacePolicies scope=["sess1","lq-startup-max-queries","listQuery.query"] -> keys=3 exists=yes valid=yes
       12.013s | 🗑️ tx(entries, namespacePolicies).delete scope=["sess1","lq-startup-max-queries","listQuery.query"] keys=["{tableId:\\"first\\"}"]
-      12.018s | ✍️ tx(entries, namespacePolicies).persistScopeState scope=["sess1","lq-startup-max-queries","listQuery.query"] keys=2 static-policy
+      12.016s | ✍️ tx(entries, namespacePolicies).persistScopeState scope=["sess1","lq-startup-max-queries","listQuery.query"] keys=2 static-policy
       ""
     `);
     expect(
@@ -564,7 +564,7 @@ describe('indexeddb async storage efficiency: list-query', () => {
       ""
       1.811s | 🔎 entries.byScopeLastAccessAt scope=["sess1","lq-empty-query-manifest","listQuery.item"] order=lru-desc -> []
       1.813s | 🔎 entries.byScopeLastAccessAt scope=["sess1","lq-empty-query-manifest","listQuery.query"] order=lru-desc -> []
-      1.859s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","lq-empty-query-manifest","listQuery.query"] put=["{filters:[{field:\\"name\\",op:\\"eq\\",value:\\"Missing user\\"}],tableId:\\"users\\"}"] delete=[] touch=[] static-policy
+      1.858s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","lq-empty-query-manifest","listQuery.query"] put=["{filters:[{field:\\"name\\",op:\\"eq\\",value:\\"Missing user\\"}],tableId:\\"users\\"}"] delete=[] touch=[] static-policy
       ""
     `);
     expect(
@@ -641,7 +641,7 @@ describe('indexeddb async storage efficiency: list-query', () => {
     expect(hook.result.current.items).toMatchInlineSnapshot(`[]`);
     expect(refetchOperations).toMatchInlineSnapshot(`
       ""
-      1.855s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","lq-query-becomes-empty","listQuery.query"] put=["{tableId:\\"users\\"}"] delete=[] touch=[] static-policy
+      1.854s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","lq-query-becomes-empty","listQuery.query"] put=["{tableId:\\"users\\"}"] delete=[] touch=[] static-policy
       ""
     `);
     expect(
@@ -869,8 +869,8 @@ describe('indexeddb async storage efficiency: list-query', () => {
       }),
     ).toMatchInlineSnapshot(`
       entries:
-        "admins||4: { a: 1735689619221, p: 'admins||4' }
-        "users||3: { a: 1735689616208, p: 'users||3' }
+        "admins||4: { a: 1735689619217, p: 'admins||4' }
+        "users||3: { a: 1735689616207, p: 'users||3' }
 
       staticPolicy: { b: 147 }
     `);
@@ -883,7 +883,7 @@ describe('indexeddb async storage efficiency: list-query', () => {
     ).toMatchInlineSnapshot(`
       entries:
         {tableId:"admins"}:
-          a: 1735689619175
+          a: 1735689619172
           p: { tableId: 'admins' }
         {tableId:"users"}:
           a: 1735689616162
@@ -908,8 +908,8 @@ describe('indexeddb async storage efficiency: list-query', () => {
     expect(operationsBreakdown).toMatchInlineSnapshot(`
       ""
       1.813s | 🔎 entries.byScopeLastAccessAt scope=["sess1","lq-expired-during-max-items","listQuery.item"] order=lru-desc -> ["\\"users||3", "\\"standalone||2"]
-      1.859s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","lq-expired-during-max-items","listQuery.query"] put=["{tableId:\\"admins\\"}"] delete=[] touch=[] static-policy
-      1.907s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","lq-expired-during-max-items","listQuery.item"] put=["\\"admins||4"] delete=["\\"standalone||2"] touch=[] static-policy
+      1.858s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","lq-expired-during-max-items","listQuery.query"] put=["{tableId:\\"admins\\"}"] delete=[] touch=[] static-policy
+      1.904s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","lq-expired-during-max-items","listQuery.item"] put=["\\"admins||4"] delete=["\\"standalone||2"] touch=[] static-policy
       ""
     `);
 
@@ -1130,7 +1130,7 @@ describe('indexeddb async storage efficiency: list-query', () => {
       12.015s | 📖 scope-state entries+namespacePolicies scope=["sess1","lq-shared-item-cleanup","listQuery.query"] -> keys=2 exists=yes valid=yes
       12.017s | 📖 scope-state entries+namespacePolicies scope=["sess1","lq-shared-item-cleanup","listQuery.item"] -> keys=4 exists=yes valid=yes
       12.019s | 🗑️ tx(entries, namespacePolicies).delete scope=["sess1","lq-shared-item-cleanup","listQuery.item"] keys=["\\"users||1"]
-      12.026s | ✍️ tx(entries, namespacePolicies).persistScopeState scope=["sess1","lq-shared-item-cleanup","listQuery.item"] keys=3 static-policy
+      12.023s | ✍️ tx(entries, namespacePolicies).persistScopeState scope=["sess1","lq-shared-item-cleanup","listQuery.item"] keys=3 static-policy
       ""
     `);
   });

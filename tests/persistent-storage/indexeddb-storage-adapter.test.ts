@@ -492,4 +492,73 @@ describe('indexeddb persistent storage adapter', () => {
         i: '["sess1","generic-reader","d"]'
       `);
   });
+
+  test('listManagedKeys and readProtectedStorageKeys avoid reading entry values, and persistNamespaceIndexState skips rewriting unchanged entries', async () => {
+    const { adapter, driver } = createIndexedDbPersistentStorageForTests({
+      databaseName: `tsdf-idb-key-only-${Math.random().toString(36).slice(2, 10)}`,
+    });
+    const scope = {
+      kind: 'listQuery.item',
+      sessionKey: 'sess1',
+      storeName: 'key-only-items',
+    } as const;
+    const namespace = adapter.openNamespace<{ id: number }, { o?: true }>(
+      scope,
+    );
+
+    // Seed entries with a mix of protected and unprotected rows.
+    await namespace.commit({
+      upserts: range(1, 20).map((id) => ({
+        key: `item-${id}`,
+        value: { id },
+        version: 1,
+        ...(id <= 3 ? { metadata: { o: true as const } } : {}),
+      })),
+    });
+
+    const valueCursorSteps = vi.spyOn(IDBCursorWithValue.prototype, 'continue');
+    const directGets = vi.spyOn(IDBObjectStore.prototype, 'get');
+    const getAllCalls = vi.spyOn(IDBObjectStore.prototype, 'getAll');
+
+    const keys = await driver.__tsdfManagedStorage.listManagedKeys(scope);
+    const protectedKeys = await adapter.readProtectedStorageKeys('sess1');
+
+    const valueReadsForKeyQueries =
+      valueCursorSteps.mock.calls.length +
+      directGets.mock.calls.length +
+      getAllCalls.mock.calls.length;
+
+    valueCursorSteps.mockRestore();
+    directGets.mockRestore();
+    getAllCalls.mockRestore();
+
+    // Neither key listing nor reading protected keys should deserialize any
+    // entry payloads.
+    expect({
+      keyCount: keys.length,
+      protectedCount: protectedKeys.size,
+      valueReadsForKeyQueries,
+    }).toMatchInlineSnapshot(`
+      keyCount: 20
+      protectedCount: 3
+      valueReadsForKeyQueries: 0
+    `);
+
+    // Re-persisting an unchanged namespace index state should not rewrite any
+    // of the 20 entry rows in IndexedDB.
+    const indexState =
+      await driver.__tsdfManagedStorage.readNamespaceIndexState(scope);
+    const puts = vi.spyOn(IDBObjectStore.prototype, 'put');
+    await driver.__tsdfManagedStorage.persistNamespaceIndexState(scope, {
+      entries: indexState.entries,
+      staticPolicy: indexState.staticPolicy,
+    });
+    const entryPutsOnUnchangedState = puts.mock.contexts.filter(
+      (store) => store instanceof IDBObjectStore && store.name === 'entries',
+    ).length;
+    puts.mockRestore();
+
+    expect(entryPutsOnUnchangedState).toBe(0);
+    adapter.resetForTests?.();
+  });
 });

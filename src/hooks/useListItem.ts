@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import { useListItemIsDeleted } from './useListItemIsDeleted';
 import { useListItemIsLoading } from './useListItemIsLoading';
 
@@ -42,5 +43,8 @@ export function useListItem<Data>({
     onDelete,
   });
 
-  return { isLoading, isDeleted, data };
+  return useMemo(
+    () => ({ isLoading, isDeleted, data }),
+    [isLoading, isDeleted, data],
+  );
 }

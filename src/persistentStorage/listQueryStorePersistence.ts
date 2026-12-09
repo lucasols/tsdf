@@ -647,6 +647,10 @@ export function setupListQueryPersistence<
   const pendingItemPreloads = new Map<string, Promise<boolean>>();
   const pendingQueryPreloads = new Map<string, Promise<boolean>>();
   const itemSnapshotByKey = new Map<string, string>();
+  const lastFlushedItemRefByKey = new Map<
+    string,
+    { item: unknown; payload: unknown; loadedFields: unknown; snapshot: string }
+  >();
   // The item parsed from each kept snapshot, until the item is restored into
   // the state: a restore reads it once for the persisted fallback shown on the
   // first render and again when it restores the item, and each read would
@@ -1457,6 +1461,7 @@ export function setupListQueryPersistence<
   function forgetPersistedItem(itemKey: string): void {
     hydratedPersistedItemKeys.delete(itemKey);
     itemSnapshotByKey.delete(itemKey);
+    lastFlushedItemRefByKey.delete(itemKey);
     parsedItemBySnapshotKey.delete(itemKey);
     itemSizeBytesByKey.delete(itemKey);
     knownPersistedItemKeys?.delete(itemKey);
@@ -3621,6 +3626,21 @@ export function setupListQueryPersistence<
         }
 
         nextItemKeys.add(itemKey);
+        // Fast-path: Immer preserves object references for unchanged items, so
+        // skip schema conversion and `JSON.stringify` when item, payload, and
+        // loadedFields match the last flushed snapshot.
+        const prevItemRef = lastFlushedItemRefByKey.get(itemKey);
+        if (
+          prevItemRef !== undefined &&
+          prevItemRef.item === item &&
+          prevItemRef.payload === itemQuery.payload &&
+          prevItemRef.loadedFields === loadedFields &&
+          previousKnownLocalItemKeys.has(itemKey) &&
+          itemSnapshotByKey.get(itemKey) === prevItemRef.snapshot
+        ) {
+          continue;
+        }
+
         const converted = convertStoreDataForPersistence(item, dataSchema);
         if (!converted.ok) {
           config.onPersistentStorageError?.(converted.error);
@@ -3654,10 +3674,22 @@ export function setupListQueryPersistence<
           itemSnapshotByKey.get(itemKey) === nextSnapshot &&
           previousKnownLocalItemKeys.has(itemKey)
         ) {
+          lastFlushedItemRefByKey.set(itemKey, {
+            item,
+            payload: itemQuery.payload,
+            loadedFields,
+            snapshot: nextSnapshot,
+          });
           continue;
         }
 
         itemSnapshotByKey.set(itemKey, nextSnapshot);
+        lastFlushedItemRefByKey.set(itemKey, {
+          item,
+          payload: itemQuery.payload,
+          loadedFields,
+          snapshot: nextSnapshot,
+        });
         if (localStorageAdapter === null) {
           itemSizeBytesByKey.set(
             itemKey,
@@ -4065,11 +4097,13 @@ export function setupListQueryPersistence<
 
     const finalItemDataByKey = new Map<
       string,
-      {
-        metadata: ItemEntryNamespaceMetadata;
-        snapshot: string;
-        value: PersistedListQueryItemData<ItemState | StorageState>;
-      }
+      | { unchanged: true; snapshot: string }
+      | {
+          unchanged: false;
+          metadata: ItemEntryNamespaceMetadata;
+          snapshot: string;
+          value: PersistedListQueryItemData<ItemState | StorageState>;
+        }
     >();
     const finalPersistedItemKeys = new Set(previousKnownLocalItemKeys);
 
@@ -4115,6 +4149,28 @@ export function setupListQueryPersistence<
         continue;
       }
 
+      // Fast-path: when an in-state item is referentially identical to what was
+      // already persisted (and its size is cached), skip schema conversion and
+      // `JSON.stringify`. Its `value`/`metadata` are never read on the commit
+      // path because `itemSnapshotByKey.get(itemKey) === snapshot`.
+      const prevItemRef = lastFlushedItemRefByKey.get(itemKey);
+      if (
+        prevItemRef !== undefined &&
+        prevItemRef.item === item &&
+        prevItemRef.payload === itemQuery.payload &&
+        prevItemRef.loadedFields === loadedFields &&
+        previousKnownLocalItemKeys.has(itemKey) &&
+        itemSnapshotByKey.get(itemKey) === prevItemRef.snapshot &&
+        itemSizeBytesByKey.has(itemKey)
+      ) {
+        finalItemDataByKey.set(itemKey, {
+          unchanged: true,
+          snapshot: prevItemRef.snapshot,
+        });
+        finalPersistedItemKeys.add(itemKey);
+        continue;
+      }
+
       const converted = convertStoreDataForPersistence(item, dataSchema);
       if (!converted.ok) {
         config.onPersistentStorageError?.(converted.error);
@@ -4126,7 +4182,20 @@ export function setupListQueryPersistence<
         payload: itemQuery.payload,
         loadedFields,
       };
+      const nextSnapshot = JSON.stringify(nextValue);
+      if (
+        previousKnownLocalItemKeys.has(itemKey) &&
+        itemSnapshotByKey.get(itemKey) === nextSnapshot
+      ) {
+        lastFlushedItemRefByKey.set(itemKey, {
+          item,
+          payload: itemQuery.payload,
+          loadedFields,
+          snapshot: nextSnapshot,
+        });
+      }
       finalItemDataByKey.set(itemKey, {
+        unchanged: false,
         metadata: {
           // Set even when undefined, so a save clears the stored value
           f: loadedFields,
@@ -4135,7 +4204,7 @@ export function setupListQueryPersistence<
             ? { g: getItemDerivedGroup(item, itemQuery.payload) }
             : {}),
         },
-        snapshot: JSON.stringify(nextValue),
+        snapshot: nextSnapshot,
         value: nextValue,
       });
       finalPersistedItemKeys.add(itemKey);
@@ -4162,16 +4231,20 @@ export function setupListQueryPersistence<
             (itemKey) => {
               const entry = finalItemDataByKey.get(itemKey);
               if (entry === undefined) return itemSizeBytesByKey.get(itemKey);
-              return (
-                getUnchangedItemSizeBytes(itemKey, entry.snapshot) ??
-                estimateAsyncItemEntrySizeBytes({
-                  itemKey,
-                  lastAccessAt: itemCommitTimestamp,
-                  nextCustomMetadata: entry.metadata,
-                  protectedKeysSnapshotSet: protectedRefs,
-                  value: entry.value,
-                })
+              const unchangedSize = getUnchangedItemSizeBytes(
+                itemKey,
+                entry.snapshot,
               );
+              if (unchangedSize !== undefined || entry.unchanged) {
+                return unchangedSize;
+              }
+              return estimateAsyncItemEntrySizeBytes({
+                itemKey,
+                lastAccessAt: itemCommitTimestamp,
+                nextCustomMetadata: entry.metadata,
+                protectedKeysSnapshotSet: protectedRefs,
+                value: entry.value,
+              });
             },
             maxItemBytes,
           )
@@ -4248,17 +4321,22 @@ export function setupListQueryPersistence<
           itemCommitTimestamp,
         );
       inStateItemLastAccessAt.set(itemKey, lastAccessAt);
-      const sizeBytes =
+      const unchangedSize =
         itemSizesWhenAllFit?.get(itemKey) ??
-        getUnchangedItemSizeBytes(itemKey, entry.snapshot) ??
-        estimateAsyncItemEntrySizeBytes({
-          currentCustomMetadata: existingMetadata?.customMetadata,
-          itemKey,
-          lastAccessAt,
-          nextCustomMetadata: entry.metadata,
-          protectedKeysSnapshotSet: protectedRefs,
-          value: entry.value,
-        });
+        getUnchangedItemSizeBytes(itemKey, entry.snapshot);
+      const sizeBytes =
+        unchangedSize !== undefined
+          ? unchangedSize
+          : entry.unchanged
+            ? (itemSizeBytesByKey.get(itemKey) ?? 0)
+            : estimateAsyncItemEntrySizeBytes({
+                currentCustomMetadata: existingMetadata?.customMetadata,
+                itemKey,
+                lastAccessAt,
+                nextCustomMetadata: entry.metadata,
+                protectedKeysSnapshotSet: protectedRefs,
+                value: entry.value,
+              });
       finalItemSizeBytesByKey.set(itemKey, sizeBytes);
       itemCandidateEntries.push({
         itemKey,
@@ -4369,8 +4447,9 @@ export function setupListQueryPersistence<
       const snapshot = entry.snapshot;
       const existingSnapshot = itemSnapshotByKey.get(itemKey);
       if (
-        existingSnapshot === snapshot &&
-        previousKnownLocalItemKeys.has(itemKey)
+        entry.unchanged ||
+        (existingSnapshot === snapshot &&
+          previousKnownLocalItemKeys.has(itemKey))
       ) {
         continue;
       }
@@ -4440,6 +4519,20 @@ export function setupListQueryPersistence<
       itemSizeBytesByKey.set(itemKey, entry.sizeBytes);
       hydratedPersistedItemKeys.add(itemKey);
       syncHydrationItemMissCache.clear(itemKey);
+      const currentItem = state.items[itemKey];
+      const currentItemQuery = state.itemQueries[itemKey];
+      if (currentItem != null && currentItemQuery != null) {
+        const stateLoadedFields = state.itemLoadedFields[itemKey];
+        const loadedFields = getItemLoadedFieldsToPersist
+          ? getItemLoadedFieldsToPersist(itemKey, stateLoadedFields)
+          : stateLoadedFields;
+        lastFlushedItemRefByKey.set(itemKey, {
+          item: currentItem,
+          payload: currentItemQuery.payload,
+          loadedFields,
+          snapshot: entry.snapshot,
+        });
+      }
     }
 
     knownPersistedQueryKeys = new Set(finalPersistedQueryKeys);
@@ -4509,6 +4602,11 @@ export function setupListQueryPersistence<
     syncHydrationQueryMissCache.clearAll();
     knownPersistedItemKeys = null;
     knownPersistedQueryKeys = null;
+    itemSnapshotByKey.clear();
+    lastFlushedItemRefByKey.clear();
+    querySnapshotByKey.clear();
+    budgetEvictedItemRecency.clear();
+    budgetEvictedQueryRecency.clear();
     itemSizeBytesByKey.clear();
     querySizeBytesByKey.clear();
     parsedItemBySnapshotKey.clear();
@@ -4541,6 +4639,7 @@ export function setupListQueryPersistence<
     knownPersistedQueryKeys = null;
     suppressedPersistedStateFlushes = 0;
     itemSnapshotByKey.clear();
+    lastFlushedItemRefByKey.clear();
     parsedItemBySnapshotKey.clear();
     querySnapshotByKey.clear();
     itemSizeBytesByKey.clear();

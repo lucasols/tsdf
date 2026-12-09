@@ -1,11 +1,12 @@
-import { findAndMap } from '@ls-stack/utils/arrayUtils';
 import { deepEqual } from '@ls-stack/utils/deepEqual';
 import { __LEGIT_CAST__ } from '@ls-stack/utils/saferTyping';
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 import { Store } from 't-state';
 import { useRegisterActiveKeys } from '../cacheLimits/useRegisterActiveKeys';
 import { ValidPayload, ValidStoreState } from '../utils/storeShared';
 import type { TSFDListQueryState } from './types';
+
+const emptyActiveKeys: string[] = [];
 
 export function useFindItem<
   ItemState extends ValidStoreState,
@@ -26,32 +27,27 @@ export function useFindItem<
 ): SelectedItem | null {
   const selectedItemSelector = useCallback(
     (state: TSFDListQueryState<ItemState, QueryPayload, ItemPayload>) => {
-      const matchedItem = findAndMap(
-        Object.entries(state.items),
-        ([itemKey, item]) => {
-          if (!item) return false;
+      for (const itemKey in state.items) {
+        if (!Object.hasOwn(state.items, itemKey)) continue;
 
-          const itemQuery = state.itemQueries[itemKey];
+        const item = state.items[itemKey];
+        if (!item) continue;
 
-          if (!itemQuery) return false;
+        const itemQuery = state.itemQueries[itemKey];
+        if (!itemQuery) continue;
 
-          if (findItemFn(item, itemQuery.payload)) {
-            return { itemKey, item, itemQuery };
-          }
+        if (findItemFn(item, itemQuery.payload)) {
+          return {
+            itemKey,
+            value: selector
+              ? selector(item, itemQuery.payload)
+              : // WORKAROUND: Runtime selector presence does not narrow SelectedItem, so the default branch must forward the matched raw item through the generic.
+                __LEGIT_CAST__<SelectedItem, ItemState>(item),
+          };
+        }
+      }
 
-          return false;
-        },
-      );
-
-      if (!matchedItem) return null;
-
-      return {
-        itemKey: matchedItem.itemKey,
-        value: selector
-          ? selector(matchedItem.item, matchedItem.itemQuery.payload)
-          : // WORKAROUND: Runtime selector presence does not narrow SelectedItem, so the default branch must forward the matched raw item through the generic.
-            __LEGIT_CAST__<SelectedItem, ItemState>(matchedItem.item),
-      };
+      return null;
     },
     [findItemFn, selector],
   );
@@ -59,11 +55,13 @@ export function useFindItem<
     equalityFn: deepEqual,
   });
 
-  useRegisterActiveKeys(
-    selectedItem?.itemKey ? [selectedItem.itemKey] : [],
-    registerActiveItems,
-    touchItems,
+  const matchedItemKey = selectedItem?.itemKey;
+  const activeItemKeys = useMemo(
+    () => (matchedItemKey ? [matchedItemKey] : emptyActiveKeys),
+    [matchedItemKey],
   );
+
+  useRegisterActiveKeys(activeItemKeys, registerActiveItems, touchItems);
 
   return selectedItem?.value ?? null;
 }

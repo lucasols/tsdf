@@ -1,3 +1,4 @@
+import { __LEGIT_CAST__ } from '@ls-stack/utils/saferTyping';
 import type { FetchType } from '../requestScheduler';
 import { reusePrevIfEqual } from '../utils/reusePrevIfEqual';
 import { higherFetchType } from '../utils/storeShared';
@@ -6,6 +7,88 @@ import type { ItemLoadedFields, PartialResourcesConfig } from './types';
 
 /** Shared empty field list, returned instead of a new array on hot paths. */
 export const noFields: readonly string[] = [];
+
+const fieldSetCache = new WeakMap<readonly string[], ReadonlySet<string>>();
+const FIELD_SET_THRESHOLD = 6;
+
+function getFieldSet(fields: readonly string[]): ReadonlySet<string> {
+  let set = fieldSetCache.get(fields);
+  if (!set) {
+    set = new Set(fields);
+    fieldSetCache.set(fields, set);
+  }
+  return set;
+}
+
+function fieldListHas(fields: readonly string[], field: string): boolean {
+  if (fields.length > FIELD_SET_THRESHOLD) {
+    return getFieldSet(fields).has(field);
+  }
+  return fields.includes(field);
+}
+
+function filterFieldsExcluding(
+  source: readonly string[],
+  excluded: readonly string[],
+): string[] {
+  if (excluded.length === 0) return [...source];
+  if (excluded.length > FIELD_SET_THRESHOLD) {
+    const excludedSet = getFieldSet(excluded);
+    return source.filter((field) => !excludedSet.has(field));
+  }
+  return source.filter((field) => !excluded.includes(field));
+}
+
+function filterFieldsIntersecting(
+  source: readonly string[],
+  included: readonly string[],
+): string[] {
+  if (included.length === 0) return [];
+  if (included.length > FIELD_SET_THRESHOLD) {
+    const includedSet = getFieldSet(included);
+    return source.filter((field) => includedSet.has(field));
+  }
+  return source.filter((field) => included.includes(field));
+}
+
+/**
+ * Memoizes `selectFields(fields, item)` per `(selectFieldsFn, item, fields)`
+ * reference so unchanged items keep referential identity across unrelated
+ * store updates and skip repeated projection work.
+ */
+const selectFieldsResultCache = new WeakMap<
+  (...args: never[]) => unknown,
+  WeakMap<object, WeakMap<readonly string[], unknown>>
+>();
+
+export function selectFieldsMemoized<ItemState extends ValidStoreState>(
+  selectFields: (fields: string[], item: ItemState) => ItemState,
+  fields: string[],
+  item: ItemState,
+): ItemState {
+  if (typeof item !== 'object') {
+    return selectFields(fields, item);
+  }
+
+  let byItem = selectFieldsResultCache.get(selectFields);
+  let byFields = byItem?.get(item);
+  if (byFields && byFields.has(fields)) {
+    // WORKAROUND: WeakMap value type is erased across heterogeneous ItemState stores; entries are only ever inserted from `selectFields(fields, item)` for the same `selectFields` function.
+    return __LEGIT_CAST__<ItemState, unknown>(byFields.get(fields));
+  }
+
+  const selected = selectFields(fields, item);
+  if (!byItem) {
+    byItem = new WeakMap();
+    selectFieldsResultCache.set(selectFields, byItem);
+  }
+  if (!byFields) {
+    byFields = new WeakMap();
+    byItem.set(item, byFields);
+  }
+  byFields.set(fields, selected);
+  return selected;
+}
 
 export function hasFullyLoadedFields(
   loadedFields: ItemLoadedFields | undefined,
@@ -75,9 +158,7 @@ export function getStaleOrMissingRequestedFields<
   // only in the pending invalidation list.
   const staleRequestedFields =
     pendingInvalidationFields.length > 0
-      ? requestedFields.filter((field) =>
-          pendingInvalidationFields.includes(field),
-        )
+      ? filterFieldsIntersecting(requestedFields, pendingInvalidationFields)
       : noFields;
 
   const missingLoadedFields = getMissingLoadedFields(
@@ -88,16 +169,19 @@ export function getStaleOrMissingRequestedFields<
 
   // While a full ('*') invalidation is unresolved, or when there is no item
   // data to inspect, `inferFields` must not vouch for any missing field.
-  const unvouchedMissingFields =
-    (loadedFields !== '*' && itemsPendingFullInvalidation.has(itemKey)) || !item
-      ? missingLoadedFields
-      : (() => {
-          const inferredFields = inferFields(item);
-          return missingLoadedFields.filter(
-            (field) =>
-              inferredFields !== '*' && !inferredFields.includes(field),
-          );
-        })();
+  let unvouchedMissingFields: readonly string[];
+  if (
+    (loadedFields !== '*' && itemsPendingFullInvalidation.has(itemKey)) ||
+    !item
+  ) {
+    unvouchedMissingFields = missingLoadedFields;
+  } else {
+    const inferredFields = inferFields(item);
+    unvouchedMissingFields =
+      inferredFields === '*'
+        ? noFields
+        : filterFieldsExcluding(missingLoadedFields, inferredFields);
+  }
 
   if (staleRequestedFields.length === 0) return unvouchedMissingFields;
 
@@ -155,7 +239,7 @@ export function getFallbackMissingRequestedFields<
   const inferredFields = inferFields(item);
   if (inferredFields === '*') return noFields;
 
-  return missingLoadedFields.filter((field) => !inferredFields.includes(field));
+  return filterFieldsExcluding(missingLoadedFields, inferredFields);
 }
 
 /**
@@ -201,8 +285,9 @@ export function getGenuinelyMissingRequestedFields<
     return fallbackMissingFields;
   }
 
-  return fallbackMissingFields.filter(
-    (field) => !unresolvedPendingInvalidationFields.includes(field),
+  return filterFieldsExcluding(
+    fallbackMissingFields,
+    unresolvedPendingInvalidationFields,
   );
 }
 
@@ -227,8 +312,9 @@ export function getPendingInvalidationPriorityOfFields(
   let highestPriority: FetchType | undefined;
 
   const fieldsToCheck = requestedFields
-    ? requestedFields.filter((field) =>
-        unresolvedPendingInvalidationFields.includes(field),
+    ? filterFieldsIntersecting(
+        requestedFields,
+        unresolvedPendingInvalidationFields,
       )
     : unresolvedPendingInvalidationFields;
   for (const field of fieldsToCheck) {
@@ -246,7 +332,7 @@ export function getPendingInvalidationPriorityOfFields(
     const owedByMarker = requestedFields
       ? requestedFields.some(
           (field) =>
-            !(loadedFields?.includes(field) ?? false) &&
+            !(loadedFields ? fieldListHas(loadedFields, field) : false) &&
             !pendingFieldPriorities?.has(field),
         )
       : true;
@@ -273,20 +359,19 @@ export function excludeLoadedFields(
   if (loadedFields === '*') return [];
   if (!loadedFields || loadedFields.length === 0) return [...requestedFields];
 
-  return requestedFields.filter((field) => !loadedFields.includes(field));
+  return filterFieldsExcluding(requestedFields, loadedFields);
 }
 
 const missingLoadedFieldsCache = new WeakMap<
   readonly string[],
-  { requestedFields: readonly string[]; missingFields: readonly string[] }
+  WeakMap<readonly string[], readonly string[]>
 >();
 
 /**
- * Like {@link excludeLoadedFields}, but cached by the `loadedFields` array.
- * Hooks compare every item's loaded fields with their requested fields on each
- * store change, while an item's `loadedFields` array is replaced, never
- * mutated, when its fields change. A hit needs the same `requestedFields`
- * array.
+ * Like {@link excludeLoadedFields}, but cached by the `(loadedFields,
+ * requestedFields)` pair. Hooks compare every item's loaded fields with their
+ * requested fields on each store change, while an item's `loadedFields` array
+ * is replaced, never mutated, when its fields change.
  */
 function getMissingLoadedFields(
   loadedFields: ItemLoadedFields | undefined,
@@ -295,17 +380,17 @@ function getMissingLoadedFields(
   if (requestedFields.length === 0 || loadedFields === '*') return noFields;
   if (!loadedFields || loadedFields.length === 0) return requestedFields;
 
-  const cached = missingLoadedFieldsCache.get(loadedFields);
-  if (cached?.requestedFields === requestedFields) return cached.missingFields;
+  let byRequested = missingLoadedFieldsCache.get(loadedFields);
+  const cached = byRequested?.get(requestedFields);
+  if (cached !== undefined) return cached;
 
-  const missingFields = requestedFields.filter(
-    (field) => !loadedFields.includes(field),
-  );
+  const missingFields = filterFieldsExcluding(requestedFields, loadedFields);
   const result = missingFields.length === 0 ? noFields : missingFields;
-  missingLoadedFieldsCache.set(loadedFields, {
-    requestedFields,
-    missingFields: result,
-  });
+  if (!byRequested) {
+    byRequested = new WeakMap();
+    missingLoadedFieldsCache.set(loadedFields, byRequested);
+  }
+  byRequested.set(requestedFields, result);
   return result;
 }
 
@@ -313,7 +398,12 @@ function getMissingLoadedFields(
  * Applies a fetched item to the state using partial-resource merging. Merges
  * `data` into any existing item and updates `itemLoadedFields` to reflect the
  * fields now available. When `fields` is empty the loaded-field set is
- * replaced with the keys of the merged item (a full fetch is assumed).
+ * replaced with `'*'` (a full fetch is assumed).
+ *
+ * Pass the non-draft `prevItem` (captured from `store.state.items[itemKey]`
+ * before `produceState`) to avoid walking Immer Draft Proxies inside
+ * `reusePrevIfEqual`, and optional `sortedUniqueFields` (pre-computed once per
+ * batch/list fetch) so newly loaded items share one sorted array reference.
  */
 export function applyPartialItemMerge<ItemState extends ValidStoreState>(
   draft: {
@@ -324,20 +414,45 @@ export function applyPartialItemMerge<ItemState extends ValidStoreState>(
   data: ItemState,
   fields: string[] | undefined,
   partialResources: PartialResourcesConfig<ItemState>,
+  prevItem?: ItemState | null,
+  sortedUniqueFields?: string[],
 ): ItemState {
-  const prev = draft.items[itemKey] ?? undefined;
+  const prev =
+    prevItem !== undefined
+      ? (prevItem ?? undefined)
+      : (draft.items[itemKey] ?? undefined);
   const merged = partialResources.mergeItems(prev, data);
-  draft.items[itemKey] = reusePrevIfEqual(prev, merged);
+  const next = reusePrevIfEqual(prev, merged);
+  if (next !== prev || !(itemKey in draft.items)) {
+    draft.items[itemKey] = next;
+  }
 
   if (fields && fields.length > 0) {
     const existingFields = draft.itemLoadedFields[itemKey];
-    if (existingFields === '*') return merged;
+    if (existingFields === '*') return next;
 
-    const fieldSet = new Set([...(existingFields ?? []), ...fields]);
-    draft.itemLoadedFields[itemKey] = Array.from(fieldSet).sort();
-  } else {
+    if (!existingFields || existingFields.length === 0) {
+      draft.itemLoadedFields[itemKey] =
+        sortedUniqueFields ?? Array.from(new Set(fields)).sort();
+    } else {
+      let allPresent = true;
+      for (const field of fields) {
+        if (!fieldListHas(existingFields, field)) {
+          allPresent = false;
+          break;
+        }
+      }
+      if (!allPresent) {
+        const fieldSet = new Set(existingFields);
+        for (const field of fields) {
+          fieldSet.add(field);
+        }
+        draft.itemLoadedFields[itemKey] = Array.from(fieldSet).sort();
+      }
+    }
+  } else if (draft.itemLoadedFields[itemKey] !== '*') {
     draft.itemLoadedFields[itemKey] = '*';
   }
 
-  return merged;
+  return next;
 }

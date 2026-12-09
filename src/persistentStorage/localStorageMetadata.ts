@@ -564,15 +564,16 @@ function writeManifestJson(
   manifestKey: string,
   value: unknown,
   io: ManagedLocalStorageIo,
-): void {
+): string {
   const rawValue = JSON.stringify(value);
 
   if (io.queueManifestWrite) {
     io.queueManifestWrite(manifestKey, rawValue);
-    return;
+    return rawValue;
   }
 
   io.setItem(manifestKey, rawValue);
+  return rawValue;
 }
 
 function removeManifestJson(
@@ -887,7 +888,11 @@ function writeManifest(
     }),
   );
 
-  writeManifestJson(manifestKey, { e: serializedEntries }, io);
+  const raw = writeManifestJson(manifestKey, { e: serializedEntries }, io);
+  parsedManifestCache.set(manifestKey, {
+    raw,
+    manifest: { entries: new Map(manifest.entries) },
+  });
 }
 
 function getPayloadKeyForManifestEntry(

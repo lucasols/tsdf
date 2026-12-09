@@ -7,7 +7,6 @@ import { deepEqual } from '@ls-stack/utils/deepEqual';
 import { __LEGIT_ANY__, __LEGIT_CAST__ } from '@ls-stack/utils/saferTyping';
 import { evtmitter, type Emitter } from 'evtmitter';
 import { klona } from 'klona/json';
-import { useCallback } from 'react';
 import { Result, type Result as ResultType } from 't-result';
 import { Store } from 't-state';
 import { createLruCacheRuntime } from '../cacheLimits/lruCacheRuntime';
@@ -1384,10 +1383,11 @@ export function createCollectionStore<
               // reconnect cooldown: run it now with this refetch instead of
               // fetching twice.
               focusLifecycle.flushPendingReconnectRevalidate();
+              const payloadsToInvalidate: ItemPayload[] = [];
               for (const { entityKey, payload } of entities) {
                 const item = store.state[entityKey];
                 if (item) {
-                  invalidateItem(item.payload, 'highPriority');
+                  payloadsToInvalidate.push(item.payload);
                 } else if (item === null && payload !== undefined) {
                   // The discarded change deleted the item locally and
                   // invalidations skip deleted items: fetch it again.
@@ -1397,6 +1397,9 @@ export function createCollectionStore<
                     __LEGIT_CAST__<ItemPayload, ValidPayload>(payload),
                   );
                 }
+              }
+              if (payloadsToInvalidate.length > 0) {
+                invalidateItem(payloadsToInvalidate, 'highPriority');
               }
             },
             syncEntityOverlays: ({ entities, sessionKey }) => {
@@ -1505,9 +1508,11 @@ export function createCollectionStore<
 
   function cacheExceedsLimits(): boolean {
     let cachedItemCount = 0;
+    const state = store.state;
 
-    for (const item of Object.values(store.state)) {
-      if (item !== null) {
+    for (const itemKey in state) {
+      if (!Object.hasOwn(state, itemKey)) continue;
+      if (state[itemKey] !== null) {
         cachedItemCount++;
         if (cachedItemCount > maxItems) return true;
       }
@@ -1743,6 +1748,29 @@ export function createCollectionStore<
     return getOrCreateItemScheduler(itemKey);
   }
 
+  function getExistingScheduler(
+    itemKey: string,
+    payload?: ItemPayload,
+  ): RequestScheduler<ItemPayload> | undefined {
+    const existingItemScheduler = perItemSchedulers.get(itemKey);
+    if (existingItemScheduler) return existingItemScheduler;
+
+    if (useBatchSchedulers) {
+      const resolvedPayload =
+        payload ??
+        itemKeyToPayload.get(itemKey) ??
+        store.state[itemKey]?.payload;
+      if (resolvedPayload !== undefined) {
+        const batchKey = getBatchKey(resolvedPayload);
+        if (batchKey !== false) {
+          return batchKeySchedulers.get(batchKey);
+        }
+      }
+    }
+
+    return undefined;
+  }
+
   function getKnownScheduler(
     itemKey: string,
   ): RequestScheduler<ItemPayload> | null {
@@ -1816,10 +1844,10 @@ export function createCollectionStore<
     const snapshotItem = message.item;
     const cancelPendingConfirmedFetch = () => {
       if (message.consistency !== 'confirmed') return;
-      // Use the known scheduler (keyed by the previously-seen payload) so that
-      // pending fetches against the old batch partition are cancelled, even
-      // when the snapshot brings a different payload.
-      getKnownScheduler(message.itemKey)?.cancelPendingRequests([
+      // Use an existing scheduler (keyed by the previously-seen payload) so
+      // pending fetches against the old batch partition are cancelled without
+      // instantiating a new scheduler for an item that never fetched locally.
+      getExistingScheduler(message.itemKey)?.cancelPendingRequests([
         message.itemKey,
       ]);
     };
@@ -1889,7 +1917,7 @@ export function createCollectionStore<
     if (message.consistency !== 'confirmed') return false;
 
     return (
-      getKnownScheduler(message.itemKey)?.isMutationInProgress(
+      getExistingScheduler(message.itemKey)?.isMutationInProgress(
         message.itemKey,
       ) ?? false
     );
@@ -2036,46 +2064,74 @@ export function createCollectionStore<
     return results;
   }
 
-  function maybeDisposeBatchScheduler(
-    itemKey: string,
-    payload: ItemPayload,
+  function cleanupItemsResources(
+    items: { itemKey: string; payload: ItemPayload }[],
   ): void {
-    const batchKey = getBatchKey(payload);
-    if (batchKey === false) return;
+    if (items.length === 0) return;
 
-    const scheduler = batchKeySchedulers.get(batchKey);
-    if (!scheduler) return;
+    let itemKeysByBatchKey: Map<string, string[]> | undefined;
 
-    const hasRelatedItems = Object.values(store.state).some((item) => {
-      if (!item) return false;
-      return getBatchKey(item.payload) === batchKey;
-    });
+    for (const { itemKey, payload } of items) {
+      invalidationWasTriggered.delete(itemKey);
+      persistence?.restoredItemKeys.delete(itemKey);
+      ignoredConfirmedSnapshots.delete(itemKey);
+      itemKeyToPayload.delete(itemKey);
+      itemCacheRuntime.clear(itemKey);
 
-    if (!hasRelatedItems) {
-      scheduler.reset();
-      batchKeySchedulers.delete(batchKey);
-    } else {
-      // The shared scheduler is kept for the other items, so the removed
-      // item's pending fetches (e.g. the retry of a fetch aborted by its
-      // delete mutation) must not bring it back
-      scheduler.cancelPendingRequests([itemKey]);
+      const itemScheduler = perItemSchedulers.get(itemKey);
+      if (itemScheduler) {
+        itemScheduler.reset();
+        perItemSchedulers.delete(itemKey);
+      }
+
+      if (useBatchSchedulers) {
+        const batchKey = getBatchKey(payload);
+        if (batchKey !== false && batchKeySchedulers.has(batchKey)) {
+          itemKeysByBatchKey ??= new Map();
+          let keys = itemKeysByBatchKey.get(batchKey);
+          if (!keys) {
+            keys = [];
+            itemKeysByBatchKey.set(batchKey, keys);
+          }
+          keys.push(itemKey);
+        }
+      }
+    }
+
+    if (!itemKeysByBatchKey || itemKeysByBatchKey.size === 0) return;
+
+    // Single pass over store.state to find which affected batchKeys still have
+    // surviving items, early-exiting once every affected batchKey is seen.
+    const survivingBatchKeys = new Set<string>();
+    const state = store.state;
+    for (const existingKey in state) {
+      if (!Object.hasOwn(state, existingKey)) continue;
+      const item = state[existingKey];
+      if (!item) continue;
+      const batchKey = getBatchKey(item.payload);
+      if (batchKey !== false && itemKeysByBatchKey.has(batchKey)) {
+        survivingBatchKeys.add(batchKey);
+        if (survivingBatchKeys.size === itemKeysByBatchKey.size) break;
+      }
+    }
+
+    for (const [batchKey, removedKeys] of itemKeysByBatchKey) {
+      const scheduler = batchKeySchedulers.get(batchKey);
+      if (!scheduler) continue;
+
+      if (!survivingBatchKeys.has(batchKey)) {
+        scheduler.reset();
+        batchKeySchedulers.delete(batchKey);
+      } else {
+        // The shared scheduler is kept for the other items, so the removed
+        // items' pending fetches must not bring them back
+        scheduler.cancelPendingRequests(removedKeys);
+      }
     }
   }
 
   function cleanupItemResources(itemKey: string, payload: ItemPayload): void {
-    invalidationWasTriggered.delete(itemKey);
-    persistence?.restoredItemKeys.delete(itemKey);
-    ignoredConfirmedSnapshots.delete(itemKey);
-    itemKeyToPayload.delete(itemKey);
-    itemCacheRuntime.clear(itemKey);
-
-    const itemScheduler = perItemSchedulers.get(itemKey);
-    if (itemScheduler) {
-      itemScheduler.reset();
-      perItemSchedulers.delete(itemKey);
-    }
-
-    maybeDisposeBatchScheduler(itemKey, payload);
+    cleanupItemsResources([{ itemKey, payload }]);
   }
 
   function isProtectedFromEviction(
@@ -2083,12 +2139,12 @@ export function createCollectionStore<
     item: CollectionItem,
   ): boolean {
     if (itemCacheRuntime.isActive(itemKey)) return true;
-    const scheduler = getScheduler(itemKey, item.payload);
-    if (
-      item.status === 'loading' ||
-      item.status === 'refetching' ||
-      scheduler.getFetchIsInProgress()
-    ) {
+    if (item.status === 'loading' || item.status === 'refetching') {
+      return true;
+    }
+    const scheduler = getExistingScheduler(itemKey, item.payload);
+    if (!scheduler) return false;
+    if (scheduler.getFetchIsInProgress()) {
       return true;
     }
 
@@ -2450,6 +2506,21 @@ export function createCollectionStore<
     }));
   }
 
+  const hasOfflineSupport = Boolean(
+    resolvedPersistentStorageConfig && resolvedOfflineConfig,
+  );
+  const preloadItemsForHook = persistence
+    ? (itemKeys: string[]) => persistence.maybeHydrateItems(itemKeys)
+    : undefined;
+  const preloadItemsBeforePaint = Boolean(
+    persistence && !persistence.hasAsyncPreload,
+  );
+  const emptyOfflineEntities: readonly GlobalOfflineEntity[] = [];
+  const emptyOfflineOverlays: Readonly<
+    Record<string, CollectionOfflineOverlay>
+  > = {};
+  const selectIdentity = <T>(state: T) => state;
+
   function useMultipleItems<
     Selected = ItemState | null,
     QueryMetadata extends undefined | Record<string, unknown> = undefined,
@@ -2457,20 +2528,19 @@ export function createCollectionStore<
     items: CollectionUseMultipleItemsQuery<ItemPayload, QueryMetadata>[],
     options: UseMultipleItemsOptions<ItemState, Selected> = {},
   ) {
-    const offlineEntities = useOfflineStoreEntities({
-      sessionKey: getSessionKeyForRuntime(),
-      inactiveScope: id,
-      storeName: resolvedPersistentStorageConfig ? id : undefined,
-    });
-    const offlineOverlaysSelector = useCallback(
-      (state: Record<string, CollectionOfflineOverlay>) => {
-        return state;
-      },
-      [],
-    );
-    const offlineOverlays = offlineOverlayStore.useSelector(
-      offlineOverlaysSelector,
-    );
+    let offlineEntities: readonly GlobalOfflineEntity[] = emptyOfflineEntities;
+    let offlineOverlays: Readonly<Record<string, CollectionOfflineOverlay>> =
+      emptyOfflineOverlays;
+
+    if (hasOfflineSupport) {
+      // oxlint-disable-next-line react-hooks/rules-of-hooks -- hasOfflineSupport is constant for the lifetime of this store instance
+      offlineEntities = useOfflineStoreEntities({
+        sessionKey: getSessionKeyForRuntime(),
+        inactiveScope: id,
+        storeName: id,
+      });
+      offlineOverlays = offlineOverlayStore.useSelector(selectIdentity);
+    }
 
     return useMultipleItemsBase<
       ItemState,
@@ -2483,17 +2553,11 @@ export function createCollectionStore<
       store,
       events,
       getItemKey,
-      getItemState,
       persistence?.readHydratedItem,
       registerActiveItems,
       touchItems,
-      persistence
-        ? (payloads) =>
-            persistence.maybeHydrateItems(
-              payloads.map((payload) => getItemKey(payload)),
-            )
-        : undefined,
-      !!persistence && !persistence.hasAsyncPreload,
+      preloadItemsForHook,
+      preloadItemsBeforePaint,
       scheduleAutomaticFetch,
       invalidationWasTriggered,
       globalDisableRefetchOnMount,
@@ -2578,7 +2642,7 @@ export function createCollectionStore<
       { action: 'create-item-state' },
     );
 
-    getScheduler(itemKey, fetchParams).setLastFetchStartTimeForRequest(
+    getExistingScheduler(itemKey, fetchParams)?.setLastFetchStartTimeForRequest(
       itemKey,
       0,
     );
@@ -2603,10 +2667,10 @@ export function createCollectionStore<
       { action: 'delete-item-state' },
     );
 
-    for (const { itemKey, payload } of itemKeys) {
+    for (const { itemKey } of itemKeys) {
       publishItemSnapshot(itemKey);
-      cleanupItemResources(itemKey, payload);
     }
+    cleanupItemsResources(itemKeys);
   }
 
   function updateItemState(
@@ -2655,14 +2719,14 @@ export function createCollectionStore<
     });
 
     if (updatedItemKeys.size > 0) {
-      touchItemsAndMaybeEnforceLimits([...updatedItemKeys]);
+      touchItems([...updatedItemKeys]);
       for (const itemKey of updatedItemKeys) {
         const payload = store.state[itemKey]?.payload;
         if (payload) {
-          getScheduler(itemKey, payload).setLastFetchStartTimeForRequest(
+          getExistingScheduler(
             itemKey,
-            0,
-          );
+            payload,
+          )?.setLastFetchStartTimeForRequest(itemKey, 0);
         }
         publishItemSnapshot(itemKey);
       }
@@ -2916,6 +2980,7 @@ export function createCollectionStore<
         // the restored data brings back
         const itemsBackFromStorage = new Set<string>();
 
+        const interruptedFetchItemKeys = new Set<string>();
         for (const rollbackGroup of rollbacks) {
           for (const rollback of rollbackGroup) {
             const { itemKey } = rollback;
@@ -2933,13 +2998,15 @@ export function createCollectionStore<
 
             if (
               rollback.hadPendingFetch &&
-              !interruptedFetchPayloads.includes(rollback.payload)
+              !interruptedFetchItemKeys.has(itemKey)
             ) {
+              interruptedFetchItemKeys.add(itemKey);
               interruptedFetchPayloads.push(rollback.payload);
             }
           }
         }
 
+        const itemsToCleanup: { itemKey: string; payload: ItemPayload }[] = [];
         runWithBroadcastConsistency('confirmed', () => {
           store.produceState(
             (draft) => {
@@ -2965,7 +3032,7 @@ export function createCollectionStore<
                 persistence?.restoredItemKeys.add(itemKey);
               }
             } else {
-              cleanupItemResources(itemKey, itemPayload);
+              itemsToCleanup.push({ itemKey, payload: itemPayload });
             }
 
             // Newer data kept until the revalidation, or still carrying
@@ -2980,6 +3047,7 @@ export function createCollectionStore<
             );
           }
         });
+        cleanupItemsResources(itemsToCleanup);
 
         captureOfflineOverlays(
           getRecapturableOfflineOverlayKeys(
@@ -3039,10 +3107,11 @@ export function createCollectionStore<
                 optimisticMutations.start(itemKey, mutationId);
                 return {
                   item: store.state[itemKey],
-                  hadPendingFetch: getScheduler(
-                    itemKey,
-                    itemPayload,
-                  ).hasPendingRequest(itemKey),
+                  hadPendingFetch:
+                    getExistingScheduler(
+                      itemKey,
+                      itemPayload,
+                    )?.hasPendingRequest(itemKey) ?? false,
                   wasRestoredFromStorage:
                     !!persistence?.restoredItemKeys.has(itemKey),
                 };
@@ -3190,7 +3259,7 @@ export function createCollectionStore<
     maxItems,
     itemCacheRuntime,
     isProtectedFromEviction,
-    cleanupItemResources,
+    cleanupItemsResources,
     onStateCleanup,
   );
 

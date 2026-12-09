@@ -318,6 +318,19 @@ export function createMutationApi<
   recaptureOfflineOverlays: (itemKeys: Iterable<string>) => void,
   /** Items whose data was restored from persistent storage, if persisted. */
   restoredItemKeys: Set<string> | undefined,
+  getExistingItemScheduler?: (
+    itemKey: string,
+    payload?: ItemPayload,
+  ) =>
+    | ReturnType<
+        CreateMutationApiOptions<
+          ItemState,
+          QueryPayload,
+          ItemPayload,
+          TOfflineOperations
+        >['getOrCreateItemScheduler']
+      >
+    | undefined,
 ) {
   type FilterQuery = FilterQueryFn<QueryPayload>;
   type FilterItem = FilterItemFn<ItemState, ItemPayload>;
@@ -876,7 +889,12 @@ export function createMutationApi<
     const invalidateFields = args.fields;
     const queriesKey = queryPayload ? getQueriesKeyArray(queryPayload) : [];
 
+    const queriesToInvalidate: { key: string; payload: QueryPayload }[] = [];
+    const seenQueryKeys = new Set<string>();
+    const newInvalidationPriority = fetchTypePriority[priority];
+
     for (const { key, payload } of queriesKey) {
+      if (seenQueryKeys.has(key)) continue;
       const queryState = store.state.queries[key];
 
       if (!queryState) continue;
@@ -884,26 +902,33 @@ export function createMutationApi<
       const currentInvalidationPriority = queryState.refetchOnMount
         ? fetchTypePriority[queryState.refetchOnMount]
         : -1;
-      const newInvalidationPriority = fetchTypePriority[priority];
 
       if (currentInvalidationPriority >= newInvalidationPriority) continue;
 
+      seenQueryKeys.add(key);
       captureAndLockOptimisticMutationQuery(key);
+      queriesToInvalidate.push({ key, payload });
+    }
 
+    if (queriesToInvalidate.length > 0) {
       store.produceState(
         (draft) => {
-          const query = draft.queries[key];
-          if (!query) return;
+          for (const { key } of queriesToInvalidate) {
+            const query = draft.queries[key];
+            if (!query) continue;
 
-          query.refetchOnMount = priority;
+            query.refetchOnMount = priority;
+          }
         },
         { action: 'invalidate-query' },
       );
 
-      queryInvalidationWasTriggered.delete(key);
-      emitInvalidateQuery({ priority, queryKey: key });
+      for (const { key, payload } of queriesToInvalidate) {
+        queryInvalidationWasTriggered.delete(key);
+        emitInvalidateQuery({ priority, queryKey: key });
 
-      onInvalidateQuery?.(payload, priority);
+        onInvalidateQuery?.(payload, priority);
+      }
     }
 
     if (itemPayload) {
@@ -915,18 +940,31 @@ export function createMutationApi<
         // recorded — it stays classified as genuinely missing so its first
         // load runs immediately instead of waiting out a throttle.
         const staleInvalidateFieldsByItemKey = new Map<string, string[]>();
+        const invalidatedAt = Date.now();
 
         for (const { itemKey } of itemsKey) {
           if (unsentCreationItemKeys.has(itemKey)) continue;
 
           const effectiveLoadedFields = getInvalidationBaselineFields(itemKey);
 
-          const staleInvalidateFields =
-            effectiveLoadedFields === '*'
-              ? invalidateFields
-              : invalidateFields.filter(
-                  (field) => effectiveLoadedFields?.includes(field) ?? false,
-                );
+          let staleInvalidateFields: string[];
+          if (effectiveLoadedFields === '*') {
+            staleInvalidateFields = invalidateFields;
+          } else if (
+            !effectiveLoadedFields ||
+            effectiveLoadedFields.length === 0
+          ) {
+            staleInvalidateFields = [];
+          } else if (effectiveLoadedFields.length > 6) {
+            const loadedSet = new Set(effectiveLoadedFields);
+            staleInvalidateFields = invalidateFields.filter((field) =>
+              loadedSet.has(field),
+            );
+          } else {
+            staleInvalidateFields = invalidateFields.filter((field) =>
+              effectiveLoadedFields.includes(field),
+            );
+          }
 
           // Fields dropped from the stale record (never loaded) would be lost
           // to a fetch already in flight — its response predates this
@@ -935,8 +973,18 @@ export function createMutationApi<
           // re-announce it when such a fetch loads the field.
           if (staleInvalidateFields.length < invalidateFields.length) {
             let droppedForItem = itemDroppedFieldInvalidations.get(itemKey);
+            const staleSet =
+              staleInvalidateFields.length > 6
+                ? new Set(staleInvalidateFields)
+                : undefined;
             for (const field of invalidateFields) {
-              if (staleInvalidateFields.includes(field)) continue;
+              if (
+                staleSet
+                  ? staleSet.has(field)
+                  : staleInvalidateFields.includes(field)
+              ) {
+                continue;
+              }
 
               if (!droppedForItem) {
                 droppedForItem = new Map();
@@ -944,7 +992,7 @@ export function createMutationApi<
               }
               const existingDropped = droppedForItem.get(field);
               droppedForItem.set(field, {
-                invalidatedAt: Date.now(),
+                invalidatedAt,
                 priority: higherFetchType(existingDropped?.priority, priority),
               });
             }
@@ -1224,17 +1272,32 @@ export function createMutationApi<
     itemKeys: string[],
     fetchStartedAt: number,
   ): void {
+    if (itemDroppedFieldInvalidations.size === 0) return;
+
+    const toReannounce: {
+      itemKey: string;
+      staleFields: string[];
+      stalePriority: FetchType;
+    }[] = [];
+
     for (const itemKey of itemKeys) {
       const droppedForItem = itemDroppedFieldInvalidations.get(itemKey);
       if (!droppedForItem) continue;
 
       const loadedFields = store.state.itemLoadedFields[itemKey];
+      const loadedFieldsSet =
+        loadedFields && loadedFields !== '*' && loadedFields.length > 6
+          ? new Set(loadedFields)
+          : undefined;
       let staleFieldPriorities: Map<string, FetchType> | undefined;
       let stalePriority: FetchType | undefined;
 
       for (const [field, dropped] of droppedForItem) {
         const fieldIsLoaded =
-          loadedFields === '*' || (loadedFields?.includes(field) ?? false);
+          loadedFields === '*' ||
+          (loadedFieldsSet
+            ? loadedFieldsSet.has(field)
+            : (loadedFields?.includes(field) ?? false));
         // Still unloaded: nothing was committed for the field, keep waiting
         // for a fetch that loads it.
         if (!fieldIsLoaded) continue;
@@ -1275,26 +1338,35 @@ export function createMutationApi<
         );
       }
 
-      const staleFieldsToApply = staleFields;
-      store.produceState(
-        (draft) => {
+      toReannounce.push({ itemKey, staleFields, stalePriority });
+    }
+
+    if (toReannounce.length === 0) return;
+
+    store.produceState(
+      (draft) => {
+        for (const { itemKey, staleFields } of toReannounce) {
           const draftLoadedFields = draft.itemLoadedFields[itemKey];
-          if (!draftLoadedFields) return;
+          if (!draftLoadedFields) continue;
 
           if (draftLoadedFields !== '*') {
-            draft.itemLoadedFields[itemKey] = draftLoadedFields.filter(
-              (f) => !staleFieldsToApply.includes(f),
+            const staleSet =
+              staleFields.length > 6 ? new Set(staleFields) : undefined;
+            draft.itemLoadedFields[itemKey] = draftLoadedFields.filter((f) =>
+              staleSet ? !staleSet.has(f) : !staleFields.includes(f),
             );
           }
           const existingInvalidationFields =
             draft.itemFieldInvalidationFields[itemKey] ?? [];
           draft.itemFieldInvalidationFields[itemKey] = Array.from(
-            new Set([...existingInvalidationFields, ...staleFieldsToApply]),
+            new Set([...existingInvalidationFields, ...staleFields]),
           ).sort();
-        },
-        { action: 'invalidate-item-fields' },
-      );
+        }
+      },
+      { action: 'invalidate-item-fields' },
+    );
 
+    for (const { itemKey, staleFields, stalePriority } of toReannounce) {
       itemInvalidationWasTriggered.delete(itemKey);
       emitInvalidateItem({
         priority: stalePriority,
@@ -1310,8 +1382,10 @@ export function createMutationApi<
     const itemsKey = getItemsKeyArray(itemId);
 
     const endMutations: (() => boolean)[] = [];
+    const targetItemKeys = new Set<string>();
 
     for (const { itemKey, payload } of itemsKey) {
+      targetItemKeys.add(itemKey);
       if (fetchItemFn) {
         const itemScheduler = getOrCreateItemScheduler(itemKey, payload);
         endMutations.push(itemScheduler.startMutation(itemKey));
@@ -1337,12 +1411,22 @@ export function createMutationApi<
           return true;
         });
       }
+    }
 
-      for (const [queryKey, query] of Object.entries(store.state.queries)) {
-        if (query.items.includes(itemKey)) {
-          endMutations.push(
-            getOrCreateQueryScheduler(queryKey).startMutation(queryKey),
-          );
+    if (targetItemKeys.size > 0) {
+      const queries = store.state.queries;
+      for (const queryKey in queries) {
+        if (!Object.hasOwn(queries, queryKey)) continue;
+        const query = queries[queryKey];
+        if (!query) continue;
+
+        for (const itemKey of query.items) {
+          if (targetItemKeys.has(itemKey)) {
+            endMutations.push(
+              getOrCreateQueryScheduler(queryKey).startMutation(queryKey),
+            );
+            break;
+          }
         }
       }
     }
@@ -1364,8 +1448,8 @@ export function createMutationApi<
   function applyOptimisticListUpdates(
     items: { itemKey: string; payload: ItemPayload }[],
     previousState: TSFDListQueryState<ItemState, QueryPayload, ItemPayload>,
-  ) {
-    if (!optimisticListUpdates) return;
+  ): Set<string> | undefined {
+    if (!optimisticListUpdates) return undefined;
 
     const queriesToInvalidate = new Map<string, QueryPayload>();
     const changedQueryKeys = new Set<string>();
@@ -1381,6 +1465,54 @@ export function createMutationApi<
       relatedFilterQueries: getQueriesKeyArray(rule.queries),
     }));
 
+    // Lazy reverse index for multi-item updates when any rule reads
+    // `context.previousQueries`, turning O(K × Q × L) into O(Q × L).
+    let previousQueriesByItemKey: Map<string, QueryPayload[]> | undefined;
+    const getPreviousQueriesForItem = (itemKey: string): QueryPayload[] => {
+      if (items.length > 1) {
+        if (!previousQueriesByItemKey) {
+          previousQueriesByItemKey = new Map();
+          const prevQueries = previousState.queries;
+          for (const qKey in prevQueries) {
+            if (!Object.hasOwn(prevQueries, qKey)) continue;
+            const query = prevQueries[qKey];
+            if (!query) continue;
+            for (const qItemKey of query.items) {
+              let list = previousQueriesByItemKey.get(qItemKey);
+              if (!list) {
+                list = [];
+                previousQueriesByItemKey.set(qItemKey, list);
+              }
+              list.push(query.payload);
+            }
+          }
+        }
+        return previousQueriesByItemKey.get(itemKey) ?? [];
+      }
+
+      const result: QueryPayload[] = [];
+      const prevQueries = previousState.queries;
+      for (const qKey in prevQueries) {
+        if (!Object.hasOwn(prevQueries, qKey)) continue;
+        const query = prevQueries[qKey];
+        if (query && query.items.includes(itemKey)) {
+          result.push(query.payload);
+        }
+      }
+      return result;
+    };
+
+    // Defer sorting until after all items in this batch have updated membership
+    // so bulk edits sort each affected query at most once per rule.
+    type PendingSort = {
+      queryKey: string;
+      payload: QueryPayload;
+      sort: NonNullable<(typeof optimisticListUpdates)[number]['sort']>;
+      invalidateQueries: boolean | undefined;
+    };
+    const pendingSorts: PendingSort[] = [];
+    const seenPendingSorts = new Set<string>();
+
     store.produceState((draftState) => {
       for (const { itemKey, payload: itemPayload } of items) {
         const item = draftState.items[itemKey];
@@ -1388,28 +1520,25 @@ export function createMutationApi<
         if (!item) continue;
 
         const previousItem = previousState.items[itemKey] ?? null;
-        // Scans every cached query, so it runs at most once per item and only
-        // when a rule reads `context.previousQueries`
         let previousQueries: QueryPayload[] | undefined;
-        const getPreviousQueries = () => {
-          if (previousQueries) return previousQueries;
+        const getPreviousQueries = () =>
+          (previousQueries ??= getPreviousQueriesForItem(itemKey));
 
-          previousQueries = [];
-          for (const query of Object.values(previousState.queries)) {
-            if (query.items.includes(itemKey)) {
-              previousQueries.push(query.payload);
-            }
-          }
+        for (
+          let ruleIndex = 0;
+          ruleIndex < rulesWithQueries.length;
+          ruleIndex++
+        ) {
+          const ruleEntry = rulesWithQueries[ruleIndex];
+          if (!ruleEntry) continue;
+          const {
+            rule: { filterItem, appendNewTo = 'end', invalidateQueries, sort },
+            relatedFilterQueries,
+          } = ruleEntry;
 
-          return previousQueries;
-        };
-
-        for (const {
-          rule: { filterItem, appendNewTo = 'end', invalidateQueries, sort },
-          relatedFilterQueries,
-        } of rulesWithQueries) {
           for (const { key: queryKey, payload } of relatedFilterQueries) {
             const queryState = draftState.queries[queryKey];
+            let knownInQuery: boolean | undefined;
 
             if (filterItem) {
               // The membership scan is shared between `context.isInQuery` and
@@ -1482,6 +1611,7 @@ export function createMutationApi<
                   }
                   changedQueryKeys.add(queryKey);
                 }
+                knownInQuery = true;
               } else {
                 if (!queryState) continue;
 
@@ -1497,41 +1627,66 @@ export function createMutationApi<
                   queryState.items.splice(itemIndex, 1);
                   changedQueryKeys.add(queryKey);
                 }
+                knownInQuery = false;
               }
             }
 
             if (sort) {
               if (!queryState) continue;
 
-              const queryHasItem = queryState.items.includes(itemKey);
+              const queryHasItem =
+                knownInQuery !== undefined
+                  ? knownInQuery
+                  : queryState.items.includes(itemKey);
 
               if (!queryHasItem) continue;
 
-              captureAndLockOptimisticMutationQuery(queryKey);
-
-              if (invalidateQueries) {
-                queriesToInvalidate.set(queryKey, payload);
+              const sortDedupeKey = `${ruleIndex}\u0000${queryKey}`;
+              if (!seenPendingSorts.has(sortDedupeKey)) {
+                seenPendingSorts.add(sortDedupeKey);
+                pendingSorts.push({
+                  queryKey,
+                  payload,
+                  sort,
+                  invalidateQueries,
+                });
               }
-
-              queryState.items = sortBy(
-                queryState.items,
-                (itemId) => {
-                  const itemState = store.state.items[itemId];
-                  const itemPayloadFromState =
-                    store.state.itemQueries[itemId]?.payload;
-
-                  if (!itemState || itemPayloadFromState === undefined) {
-                    return Infinity;
-                  }
-
-                  return sort.sortBy(itemState, itemPayloadFromState);
-                },
-                { order: sort.order },
-              );
-              changedQueryKeys.add(queryKey);
             }
           }
         }
+      }
+
+      for (const {
+        queryKey,
+        payload,
+        sort,
+        invalidateQueries,
+      } of pendingSorts) {
+        const queryState = draftState.queries[queryKey];
+        if (!queryState) continue;
+
+        captureAndLockOptimisticMutationQuery(queryKey);
+
+        if (invalidateQueries) {
+          queriesToInvalidate.set(queryKey, payload);
+        }
+
+        queryState.items = sortBy(
+          queryState.items,
+          (itemId) => {
+            const itemState = store.state.items[itemId];
+            const itemPayloadFromState =
+              store.state.itemQueries[itemId]?.payload;
+
+            if (!itemState || itemPayloadFromState === undefined) {
+              return Infinity;
+            }
+
+            return sort.sortBy(itemState, itemPayloadFromState);
+          },
+          { order: sort.order },
+        );
+        changedQueryKeys.add(queryKey);
       }
     });
 
@@ -1539,20 +1694,22 @@ export function createMutationApi<
       publishQuerySnapshot(queryKey);
     }
 
-    if (queriesToInvalidate.size === 0) return;
+    if (queriesToInvalidate.size === 0) return changedQueryKeys;
 
     if (deferredOptimisticQueryInvalidations) {
       for (const [queryKey, queryPayload] of queriesToInvalidate) {
         deferredOptimisticQueryInvalidations.set(queryKey, queryPayload);
       }
 
-      return;
+      return changedQueryKeys;
     }
 
     invalidateQueryAndItems({
       queryPayload: [...queriesToInvalidate.values()],
       itemPayload: false,
     });
+
+    return changedQueryKeys;
   }
 
   function getSuccessInvalidationQueryPayloads(
@@ -1636,6 +1793,7 @@ export function createMutationApi<
     let someItemWasUpdated = false;
     const updatedItemKeys = new Set<string>();
     const previousState = store.state;
+    let alreadyPublishedQueryKeys: Set<string> | undefined;
 
     store.batch(
       () => {
@@ -1656,7 +1814,10 @@ export function createMutationApi<
         });
 
         if (someItemWasUpdated) {
-          applyOptimisticListUpdates(itemKeys, previousState);
+          alreadyPublishedQueryKeys = applyOptimisticListUpdates(
+            itemKeys,
+            previousState,
+          );
         }
 
         if (options.ifNothingWasUpdated && !someItemWasUpdated) {
@@ -1667,17 +1828,23 @@ export function createMutationApi<
     );
 
     if (updatedItemKeys.size > 0) {
-      const relatedQueryKeys = new Set<string>();
-      for (const { itemKey, payload } of itemKeys) {
-        if (!updatedItemKeys.has(itemKey)) continue;
+      for (const itemKey of updatedItemKeys) {
         publishItemSnapshot(itemKey);
-        for (const { key } of getQueriesRelatedToItem(payload)) {
-          relatedQueryKeys.add(key);
-        }
       }
 
-      for (const queryKey of relatedQueryKeys) {
-        publishQuerySnapshot(queryKey);
+      const queries = store.state.queries;
+      for (const queryKey in queries) {
+        if (!Object.hasOwn(queries, queryKey)) continue;
+        if (alreadyPublishedQueryKeys?.has(queryKey)) continue;
+        const query = queries[queryKey];
+        if (!query) continue;
+
+        for (const qItemKey of query.items) {
+          if (updatedItemKeys.has(qItemKey)) {
+            publishQuerySnapshot(queryKey);
+            break;
+          }
+        }
       }
     }
 
@@ -1701,6 +1868,7 @@ export function createMutationApi<
       options.addItemToQueries &&
       getQueriesKeyArray(options.addItemToQueries.queries);
 
+    let alreadyPublishedQueryKeys: Set<string> | undefined;
     store.batch(() => {
       store.produceState(
         (draftState) => {
@@ -1745,26 +1913,34 @@ export function createMutationApi<
         { action: 'create-item-state' },
       );
 
-      applyOptimisticListUpdates(
+      alreadyPublishedQueryKeys = applyOptimisticListUpdates(
         [{ itemKey, payload: itemPayload }],
         previousState,
       );
     });
 
     publishItemSnapshot(itemKey);
-    for (const { key } of getQueriesRelatedToItem(itemPayload)) {
-      publishQuerySnapshot(key);
+    const queries = store.state.queries;
+    for (const queryKey in queries) {
+      if (!Object.hasOwn(queries, queryKey)) continue;
+      if (alreadyPublishedQueryKeys?.has(queryKey)) continue;
+      const query = queries[queryKey];
+      if (query && query.items.includes(itemKey)) {
+        publishQuerySnapshot(queryKey);
+      }
     }
   }
 
   function deleteItemState(itemId: ItemPayload | ItemPayload[] | FilterItem) {
     const itemsId = getItemsKeyArray(itemId);
-    const relatedQueryKeys = new Set<string>();
-    for (const { payload } of itemsId) {
-      for (const { key } of getQueriesRelatedToItem(payload)) {
-        relatedQueryKeys.add(key);
-      }
+    if (itemsId.length === 0) return;
+
+    const deletedKeysSet = new Set<string>();
+    for (const { itemKey } of itemsId) {
+      deletedKeysSet.add(itemKey);
     }
+
+    const relatedQueryKeys = new Set<string>();
 
     store.produceState(
       (draftState) => {
@@ -1773,13 +1949,25 @@ export function createMutationApi<
           draftState.itemQueries[itemKey] = null;
           delete draftState.itemLoadedFields[itemKey];
           delete draftState.itemFieldInvalidationFields[itemKey];
+        }
 
-          for (const [queryKey, query] of Object.entries(draftState.queries)) {
-            if (query.items.includes(itemKey)) {
-              captureAndLockOptimisticMutationQuery(queryKey);
-              query.items = query.items.filter((i) => i !== itemKey);
+        for (const queryKey in draftState.queries) {
+          if (!Object.hasOwn(draftState.queries, queryKey)) continue;
+          const query = draftState.queries[queryKey];
+          if (!query) continue;
+
+          let hasDeleted = false;
+          for (const qItemKey of query.items) {
+            if (deletedKeysSet.has(qItemKey)) {
+              hasDeleted = true;
+              break;
             }
           }
+          if (!hasDeleted) continue;
+
+          relatedQueryKeys.add(queryKey);
+          captureAndLockOptimisticMutationQuery(queryKey);
+          query.items = query.items.filter((i) => !deletedKeysSet.has(i));
         }
       },
       { action: 'delete-item-state' },
@@ -2089,10 +2277,15 @@ export function createMutationApi<
                   trackingBefore: getItemInvalidationTracking(itemKey),
                   hadPendingFetch:
                     !!fetchItemFn &&
-                    getOrCreateItemScheduler(
-                      itemKey,
-                      itemPayload,
-                    ).hasPendingRequest(itemKey),
+                    (getExistingItemScheduler
+                      ? (getExistingItemScheduler(
+                          itemKey,
+                          itemPayload,
+                        )?.hasPendingRequest(itemKey) ?? false)
+                      : getOrCreateItemScheduler(
+                          itemKey,
+                          itemPayload,
+                        ).hasPendingRequest(itemKey)),
                 };
               },
             );

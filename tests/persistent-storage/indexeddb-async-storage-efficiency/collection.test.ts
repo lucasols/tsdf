@@ -142,7 +142,7 @@ describe('indexeddb async storage efficiency: collection', () => {
       12.011s | 📖 scope-state entries+namespacePolicies scope=["sess1","collection-expiration","collection.item"] -> keys=3 exists=yes valid=yes
       12.011s | 📖 scope-state entries+namespacePolicies scope=["sess1","collection-expiration","collection.item"] -> keys=3 exists=yes valid=yes
       12.014s | 🗑️ tx(entries, namespacePolicies).delete scope=["sess1","collection-expiration","collection.item"] keys=["\\"expired-user", "\\"expired-user-2"]
-      12.017s | ✍️ tx(entries, namespacePolicies).persistScopeState scope=["sess1","collection-expiration","collection.item"] keys=1
+      12.016s | ✍️ tx(entries, namespacePolicies).persistScopeState scope=["sess1","collection-expiration","collection.item"] keys=1
       ""
     `);
 
@@ -252,7 +252,7 @@ describe('indexeddb async storage efficiency: collection', () => {
       12.006s | 🗂️ scan(entries.bySession, namespacePolicies.bySession) session=* -> [["sess1","collection-startup-max-items","collection.item"]]
       12.011s | 📖 scope-state entries+namespacePolicies scope=["sess1","collection-startup-max-items","collection.item"] -> keys=3 exists=yes valid=yes
       12.013s | 🗑️ tx(entries, namespacePolicies).delete scope=["sess1","collection-startup-max-items","collection.item"] keys=["\\"a"]
-      12.018s | ✍️ tx(entries, namespacePolicies).persistScopeState scope=["sess1","collection-startup-max-items","collection.item"] keys=2 static-policy
+      12.016s | ✍️ tx(entries, namespacePolicies).persistScopeState scope=["sess1","collection-startup-max-items","collection.item"] keys=2 static-policy
       ""
     `);
     expect(
@@ -359,7 +359,7 @@ describe('indexeddb async storage efficiency: collection', () => {
       12.007s | 🗂️ scan(entries.bySession, namespacePolicies.bySession) session=* -> [["sess1","collection-startup-expiration-max-items","collection.item"]]
       12.013s | 📖 scope-state entries+namespacePolicies scope=["sess1","collection-startup-expiration-max-items","collection.item"] -> keys=4 exists=yes valid=yes
       12.016s | 🗑️ tx(entries, namespacePolicies).delete scope=["sess1","collection-startup-expiration-max-items","collection.item"] keys=["\\"a", "\\"b"]
-      12.021s | ✍️ tx(entries, namespacePolicies).persistScopeState scope=["sess1","collection-startup-expiration-max-items","collection.item"] keys=2 static-policy
+      12.019s | ✍️ tx(entries, namespacePolicies).persistScopeState scope=["sess1","collection-startup-expiration-max-items","collection.item"] keys=2 static-policy
       ""
     `);
   });
@@ -822,7 +822,7 @@ describe('indexeddb async storage efficiency: collection', () => {
     `);
     expect(mutationOperations).toMatchInlineSnapshot(`
       ""
-      1.045s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","col-mutation-flow","collection.item"] put=["\\"1"] delete=[] touch=[] static-policy
+      1.044s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","col-mutation-flow","collection.item"] put=["\\"1"] delete=[] touch=[] static-policy
       ""
     `);
   });
@@ -955,7 +955,7 @@ describe('indexeddb async storage efficiency: collection', () => {
     `);
     expect(mutationOperations).toMatchInlineSnapshot(`
       ""
-      1.045s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","col-mutation-retry-after-delete","collection.item"] put=["\\"1"] delete=[] touch=[] static-policy
+      1.044s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","col-mutation-retry-after-delete","collection.item"] put=["\\"1"] delete=[] touch=[] static-policy
       ""
     `);
   });
@@ -1037,7 +1037,7 @@ describe('indexeddb async storage efficiency: collection', () => {
     `);
     expect(mutationOperations).toMatchInlineSnapshot(`
       ""
-      1.045s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","col-mutation-retry-during-write","collection.item"] put=["\\"1"] delete=[] touch=[] static-policy
+      1.044s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","col-mutation-retry-during-write","collection.item"] put=["\\"1"] delete=[] touch=[] static-policy
       ""
     `);
   }, 5000);
@@ -1145,7 +1145,7 @@ describe('indexeddb async storage efficiency: collection', () => {
     `);
     expect(refetchOperations).toMatchInlineSnapshot(`
       ""
-      1.855s | ✍️ tx(entries, namespacePolicies).commit scope=["sess-invalidation-flow","col-invalidation-flow","collection.item"] put=["\\"1"] delete=[] touch=[] static-policy
+      1.854s | ✍️ tx(entries, namespacePolicies).commit scope=["sess-invalidation-flow","col-invalidation-flow","collection.item"] put=["\\"1"] delete=[] touch=[] static-policy
       ""
     `);
   });
@@ -1414,7 +1414,7 @@ describe('indexeddb async storage efficiency: collection', () => {
     expect(firstMountOperations).toMatchInlineSnapshot(`
       ""
       1ms | 📖 entries.getMany scope=["sess1","col-remount-stale-touch","collection.item"] keys=["\\"1"] -> ["\\"1"]
-      47ms | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","col-remount-stale-touch","collection.item"] put=[] delete=[] touch=["\\"1"]
+      46ms | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","col-remount-stale-touch","collection.item"] put=[] delete=[] touch=["\\"1"]
       ""
     `);
     expect(remountOperations).toMatchInlineSnapshot(`"empty"`);

@@ -1,3 +1,4 @@
+import { deepEqual } from '@ls-stack/utils/deepEqual';
 import { __LEGIT_CAST__ } from '@ls-stack/utils/saferTyping';
 import { isObject } from '@ls-stack/utils/typeGuards';
 import { asPossiblyUndefined } from '@ls-stack/utils/typingFnUtils';
@@ -883,7 +884,41 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
     scope: AsyncStorageNamespaceScope,
     keys: string[],
   ): Promise<unknown[]> {
-    return Promise.all(keys.map((key) => this.get(scope, key)));
+    if (keys.length === 0) return [];
+    if (keys.length === 1 && keys[0] !== undefined) {
+      return [await this.get(scope, keys[0])];
+    }
+
+    const parsedKeys = keys.map((key) => parseAsyncStorageRecordKey(key));
+    if (parsedKeys.some((parsed) => parsed.recordKind !== 'payload')) {
+      return Promise.all(keys.map((key) => this.get(scope, key)));
+    }
+
+    return this.#withConnection(async (database) => {
+      const transaction = database.transaction(
+        INDEXED_DB_ENTRY_STORE,
+        'readonly',
+      );
+      const watch = new IndexedDbStallWatch(database.name, transaction);
+      const store = transaction.objectStore(INDEXED_DB_ENTRY_STORE);
+      const scopeId = createScopeId(
+        scope.sessionKey,
+        scope.storeName,
+        scope.kind,
+      );
+      const results = await Promise.all(
+        parsedKeys.map(async (parsed) => {
+          if (parsed.recordKind !== 'payload') return null;
+          const record = await openRequestAsPromise<
+            IndexedDbEntryRecord | undefined
+          >(watch, store.get([scopeId, parsed.userKey]));
+          if (!isValidEntryRecord(record)) return null;
+          return expandEntryValue(scope, toEntryRecordValue(record));
+        }),
+      );
+      await transactionDone(transaction, watch);
+      return results;
+    });
   }
 
   async setMany(
@@ -1278,8 +1313,40 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
   }
 
   async listManagedKeys(scope: AsyncStorageNamespaceScope): Promise<string[]> {
-    const entries = await this.listManagedMetadata(scope, { order: 'key' });
-    return entries.map((entry) => entry.key);
+    return this.#withConnection(async (database) => {
+      const startTime =
+        import.meta.env.DEV && this.debugLogger ? getTSDFDebugTimingMs() : null;
+      const transaction = database.transaction(
+        INDEXED_DB_ENTRY_STORE,
+        'readonly',
+      );
+      const watch = new IndexedDbStallWatch(database.name, transaction);
+      const store = transaction.objectStore(INDEXED_DB_ENTRY_STORE);
+      // Key-only range read avoids structured-clone deserialization of entry payloads.
+      const primaryKeys = await openRequestAsPromise<IDBValidKey[]>(
+        watch,
+        store.getAllKeys(createScopeKeyRange(scope)),
+      );
+      await transactionDone(transaction, watch);
+
+      const keys: string[] = [];
+      for (const primaryKey of primaryKeys) {
+        const entryKey = getEntryKeyFromPrimaryKey(primaryKey);
+        if (entryKey !== null) keys.push(entryKey);
+      }
+      keys.sort((left, right) => left.localeCompare(right));
+
+      if (import.meta.env.DEV && this.debugLogger) {
+        this.#logAdapterOperation(scope, 'list-record-metadata', startTime, {
+          count: keys.length,
+          objectStores: [INDEXED_DB_ENTRY_STORE],
+          order: 'key',
+          usedIndex: 'key',
+        });
+      }
+
+      return keys;
+    });
   }
 
   async clearManagedNamespace(
@@ -1355,9 +1422,10 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
         scope.storeName,
         scope.kind,
       );
-      const uniqueKeys = [
+      const scopePolicyKey = createScopePolicyKey(scope);
+      // Unconditional `removes` do not need to be read before deletion.
+      const uniqueKeysToRead = [
         ...new Set([
-          ...removes,
           ...conditionalRemoves.map((remove) => remove.key),
           ...touches.map((touch) => touch.key),
           ...upserts.map((upsert) => upsert.key),
@@ -1370,7 +1438,7 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
       );
       const rawScopeRecord = await openRequestAsPromise<unknown>(
         watch,
-        policyStore.get(createScopePolicyKey(scope)),
+        policyStore.get(scopePolicyKey),
       );
       const existingStaticPolicy = isValidNamespacePolicyRecord(rawScopeRecord)
         ? getStaticPolicyFromScopeRecord(
@@ -1378,16 +1446,18 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
           )
         : null;
 
-      await Promise.all(
-        uniqueKeys.map(async (key) => {
-          const record = await openRequestAsPromise<
-            IndexedDbEntryRecord | undefined
-          >(watch, entryStore.get(createEntryPrimaryKey(scope, key)));
-          if (isValidEntryRecord(record)) {
-            existingEntries.set(key, toEntryRecordValue(record));
-          }
-        }),
-      );
+      if (uniqueKeysToRead.length > 0) {
+        await Promise.all(
+          uniqueKeysToRead.map(async (key) => {
+            const record = await openRequestAsPromise<
+              IndexedDbEntryRecord | undefined
+            >(watch, entryStore.get([scopeId, key]));
+            if (isValidEntryRecord(record)) {
+              existingEntries.set(key, toEntryRecordValue(record));
+            }
+          }),
+        );
+      }
 
       // Checked inside the same readwrite transaction as the removal.
       const staleConditionalRemoveKeys = new Set<string>();
@@ -1412,8 +1482,7 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
 
       for (const key of removes) {
         // Unawaited, so each deletion reports its own progress.
-        entryStore.delete(createEntryPrimaryKey(scope, key)).onsuccess =
-          watch.progressed;
+        entryStore.delete([scopeId, key]).onsuccess = watch.progressed;
       }
 
       const upsertKeySet = new Set(upserts.map((upsert) => upsert.key));
@@ -1441,23 +1510,21 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
               })
             : undefined;
         const compactValue = compactEntryValue(scope, upsert.value);
-        await openRequestAsPromise(
-          watch,
-          entryStore.put(
-            {
-              a: nextLastAccessAt,
-              ...compactValue,
-              ...(group !== undefined ? { g: group } : {}),
-              i: scopeId,
-              ...(extraMetadata !== undefined ? { m: extraMetadata } : {}),
-              ...(offlineProtected === true ? { o: 1 as const } : {}),
-              ...(payload !== undefined ? { p: payload } : {}),
-              ...(upsert.version !== 1 ? { v: upsert.version } : {}),
-              ...(sizeBytes !== undefined ? { z: sizeBytes } : {}),
-            } satisfies IndexedDbEntryRecord,
-            createEntryPrimaryKey(scope, upsert.key),
-          ),
-        );
+        // Pipelined within the transaction rather than awaiting each put serially.
+        entryStore.put(
+          {
+            a: nextLastAccessAt,
+            ...compactValue,
+            ...(group !== undefined ? { g: group } : {}),
+            i: scopeId,
+            ...(extraMetadata !== undefined ? { m: extraMetadata } : {}),
+            ...(offlineProtected === true ? { o: 1 as const } : {}),
+            ...(payload !== undefined ? { p: payload } : {}),
+            ...(upsert.version !== 1 ? { v: upsert.version } : {}),
+            ...(sizeBytes !== undefined ? { z: sizeBytes } : {}),
+          } satisfies IndexedDbEntryRecord,
+          [scopeId, upsert.key],
+        ).onsuccess = watch.progressed;
       }
 
       for (const touch of touches) {
@@ -1466,42 +1533,41 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
         if (existing === undefined) continue;
         const nextLastAccessAt = touch.lastAccessAt ?? now;
         if (existing.a === nextLastAccessAt) continue;
-        await openRequestAsPromise(
-          watch,
-          entryStore.put(
-            { ...existing, a: nextLastAccessAt } satisfies IndexedDbEntryRecord,
-            createEntryPrimaryKey(scope, touch.key),
-          ),
-        );
+        entryStore.put(
+          { ...existing, a: nextLastAccessAt } satisfies IndexedDbEntryRecord,
+          [scopeId, touch.key],
+        ).onsuccess = watch.progressed;
       }
 
-      const normalizedStaticPolicy =
-        'staticPolicy' in args
-          ? normalizeStaticPolicy(args.staticPolicy)
-          : undefined;
-      const remainingCount = await openRequestAsPromise<number>(
-        watch,
-        entryStore.count(createScopeKeyRange(scope)),
-      );
+      const hasStaticPolicyArg = 'staticPolicy' in args;
+      const normalizedStaticPolicy = hasStaticPolicyArg
+        ? normalizeStaticPolicy(args.staticPolicy)
+        : undefined;
+      const remainingCount =
+        upserts.length > 0
+          ? upserts.length
+          : await openRequestAsPromise<number>(
+              watch,
+              entryStore.count(createScopeKeyRange(scope)),
+            );
 
       if (remainingCount === 0) {
-        policyStore.delete(createScopePolicyKey(scope));
-      } else {
-        await openRequestAsPromise(
-          watch,
-          policyStore.put(
-            {
-              // `null` clears the policy, only a commit without one keeps it.
-              p: serializeIndexedDbPersistedStaticPolicy(
-                normalizedStaticPolicy === undefined
-                  ? existingStaticPolicy
-                  : normalizedStaticPolicy,
-              ),
-              s: scope.sessionKey,
-            } satisfies IndexedDbNamespacePolicyRecord,
-            createScopePolicyKey(scope),
-          ),
-        );
+        if (rawScopeRecord !== undefined) {
+          policyStore.delete(scopePolicyKey).onsuccess = watch.progressed;
+        }
+      } else if (rawScopeRecord === undefined || hasStaticPolicyArg) {
+        policyStore.put(
+          {
+            // `null` clears the policy, only a commit without one keeps it.
+            p: serializeIndexedDbPersistedStaticPolicy(
+              normalizedStaticPolicy === undefined
+                ? existingStaticPolicy
+                : normalizedStaticPolicy,
+            ),
+            s: scope.sessionKey,
+          } satisfies IndexedDbNamespacePolicyRecord,
+          scopePolicyKey,
+        ).onsuccess = watch.progressed;
       }
 
       await transactionDone(transaction, watch);
@@ -1669,26 +1735,38 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
     },
   ): Promise<void> {
     return this.#withConnection(async (database) => {
-      const existingEntries = new Map<string, IndexedDbEntryRecord>();
-      const readTransaction = database.transaction(
-        INDEXED_DB_ENTRY_STORE,
-        'readonly',
+      const scopeId = createScopeId(
+        scope.sessionKey,
+        scope.storeName,
+        scope.kind,
       );
-      const readWatch = new IndexedDbStallWatch(database.name, readTransaction);
-      const readStore = readTransaction.objectStore(INDEXED_DB_ENTRY_STORE);
+      const scopePolicyKey = createScopePolicyKey(scope);
+      const existingEntries = new Map<string, IndexedDbEntryRecord>();
       const desiredKeys = [...state.entries.keys()];
 
-      await Promise.all(
-        desiredKeys.map(async (key) => {
-          const existing = await openRequestAsPromise<
-            IndexedDbEntryRecord | undefined
-          >(readWatch, readStore.get(createEntryPrimaryKey(scope, key)));
-          if (isValidEntryRecord(existing)) {
-            existingEntries.set(key, toEntryRecordValue(existing));
-          }
-        }),
-      );
-      await transactionDone(readTransaction, readWatch);
+      if (desiredKeys.length > 0) {
+        const readTransaction = database.transaction(
+          INDEXED_DB_ENTRY_STORE,
+          'readonly',
+        );
+        const readWatch = new IndexedDbStallWatch(
+          database.name,
+          readTransaction,
+        );
+        const readStore = readTransaction.objectStore(INDEXED_DB_ENTRY_STORE);
+
+        await Promise.all(
+          desiredKeys.map(async (key) => {
+            const existing = await openRequestAsPromise<
+              IndexedDbEntryRecord | undefined
+            >(readWatch, readStore.get([scopeId, key]));
+            if (isValidEntryRecord(existing)) {
+              existingEntries.set(key, toEntryRecordValue(existing));
+            }
+          }),
+        );
+        await transactionDone(readTransaction, readWatch);
+      }
 
       const writeTransaction = database.transaction(
         [INDEXED_DB_ENTRY_STORE, INDEXED_DB_NAMESPACE_POLICY_STORE],
@@ -1708,6 +1786,23 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
         if (existing === undefined) continue;
         const { extraMetadata, group, offlineProtected, payload } =
           splitCustomMetadata(metadata.customMetadata);
+        const nextOfflineProtected = offlineProtected === true ? 1 : undefined;
+        const nextVersion =
+          metadata.version !== 1 ? metadata.version : undefined;
+
+        // Skip rewriting entries whose metadata did not change to avoid
+        // re-cloning multi-MB payloads on cleanup/policy updates.
+        if (
+          existing.a === metadata.lastAccessAt &&
+          existing.g === group &&
+          existing.o === nextOfflineProtected &&
+          existing.v === nextVersion &&
+          existing.z === metadata.sizeBytes &&
+          deepEqual(existing.m, extraMetadata) &&
+          deepEqual(existing.p, payload)
+        ) {
+          continue;
+        }
 
         // Unawaited, so each write reports its own progress.
         entryStore.put(
@@ -1729,19 +1824,19 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
               : {}),
             ...(metadata.sizeBytes === undefined ? { z: undefined } : {}),
           } satisfies IndexedDbEntryRecord,
-          createEntryPrimaryKey(scope, key),
+          [scopeId, key],
         ).onsuccess = writeWatch.progressed;
       }
 
       if (state.entries.size === 0) {
-        policyStore.delete(createScopePolicyKey(scope));
+        policyStore.delete(scopePolicyKey);
       } else {
         policyStore.put(
           {
             p: serializeIndexedDbPersistedStaticPolicy(state.staticPolicy),
             s: scope.sessionKey,
           } satisfies IndexedDbNamespacePolicyRecord,
-          createScopePolicyKey(scope),
+          scopePolicyKey,
         );
       }
 
@@ -1769,26 +1864,28 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
         INDEXED_DB_NAMESPACE_POLICY_STORE,
       );
       const values: string[] = [];
-      const scopeRequest = policyStore
-        .index('bySession')
-        .openCursor(IDBKeyRange.only(sessionKey));
-      await iterateCursor(watch, scopeRequest, async (scopeCursor) => {
-        const scope = getScopeFromPrimaryKey(scopeCursor.primaryKey);
-        if (scope === null) return;
+      // Key-only index reads avoid deserializing protected entry payloads.
+      const scopePrimaryKeys = await openRequestAsPromise<IDBValidKey[]>(
+        watch,
+        policyStore.index('bySession').getAllKeys(IDBKeyRange.only(sessionKey)),
+      );
+      const protectedIndex = entryStore.index('byScopeOfflineProtected');
+      await Promise.all(
+        scopePrimaryKeys.map(async (scopePrimaryKey) => {
+          const scope = getScopeFromPrimaryKey(scopePrimaryKey);
+          if (scope === null) return;
 
-        await iterateCursor(
-          watch,
-          entryStore
-            .index('byScopeOfflineProtected')
-            .openCursor(createScopeOfflineProtectedRange(scope)),
-          (entryCursor) => {
-            const entryKey = getEntryKeyFromPrimaryKey(entryCursor.primaryKey);
-            const record = entryCursor.value;
-            if (!isValidEntryRecord(record) || entryKey === null) return;
+          const entryPrimaryKeys = await openRequestAsPromise<IDBValidKey[]>(
+            watch,
+            protectedIndex.getAllKeys(createScopeOfflineProtectedRange(scope)),
+          );
+          for (const entryPrimaryKey of entryPrimaryKeys) {
+            const entryKey = getEntryKeyFromPrimaryKey(entryPrimaryKey);
+            if (entryKey === null) continue;
             values.push(serializeProtectedRef({ ...scope, key: entryKey }));
-          },
-        );
-      });
+          }
+        }),
+      );
       await transactionDone(transaction, watch);
 
       this.#instrumentation?.record({
@@ -1804,10 +1901,10 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
 
   /**
    * Makes the entries of `protectedKeys` the only offline-protected entries of
-   * the session. The currently protected entries are listed by key through the
-   * `byScopeOfflineProtected` index, and only the entries whose protection
-   * changes are read and written, so the cost doesn't grow with the number of
-   * cached entries, whose values are expensive to deserialize.
+   * the session. When `updatesByScope` (computed diff from previous protected
+   * keys) is passed, only those changed keys are read and updated directly;
+   * otherwise falls back to scanning the session's `byScopeOfflineProtected`
+   * index via key cursors.
    */
   async syncSessionProtectedKeys(
     sessionKey: string,
@@ -1816,9 +1913,12 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
     return this.#withConnection(async (database) => {
       const nextProtectedKeys = new Set(protectedKeys);
       const entryKeysToProtectByScopeId = new Map<string, Set<string>>();
+
       for (const ref of nextProtectedKeys) {
         const parsedRef = parseProtectedRef(ref);
-        if (parsedRef === null || parsedRef.sessionKey !== sessionKey) continue;
+        if (parsedRef === null || parsedRef.sessionKey !== sessionKey) {
+          continue;
+        }
 
         const scopeId = createScopeId(
           parsedRef.sessionKey,
@@ -1845,11 +1945,11 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
 
       // Unawaited, so each request reports its own progress.
       const setProtection = (
-        scope: AsyncStorageNamespaceScope,
+        scopeId: string,
         entryKey: string,
         shouldProtect: boolean,
       ) => {
-        const primaryKey = createEntryPrimaryKey(scope, entryKey);
+        const primaryKey: [string, string] = [scopeId, entryKey];
         const request = store.get(primaryKey);
         request.onsuccess = () => {
           watch.progressed();
@@ -1869,43 +1969,47 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
         };
       };
 
-      await iterateCursor(
+      const scopePrimaryKeys = await openRequestAsPromise<IDBValidKey[]>(
         watch,
-        policyStore
-          .index('bySession')
-          .openKeyCursor(IDBKeyRange.only(sessionKey)),
-        async (scopeCursor) => {
-          const scope = getScopeFromPrimaryKey(scopeCursor.primaryKey);
-          if (scope === null) return;
+        policyStore.index('bySession').getAllKeys(IDBKeyRange.only(sessionKey)),
+      );
+      const scopes = scopePrimaryKeys
+        .map((primaryKey) => getScopeFromPrimaryKey(primaryKey))
+        .filter((scope): scope is AsyncStorageNamespaceScope => scope !== null);
+      const protectedIndex = store.index('byScopeOfflineProtected');
 
-          const entryKeysToProtect =
-            entryKeysToProtectByScopeId.get(
-              createScopeId(scope.sessionKey, scope.storeName, scope.kind),
-            ) ?? new Set<string>();
-          const protectedEntryKeys = new Set<string>();
-
-          await iterateCursor(
-            watch,
-            store
-              .index('byScopeOfflineProtected')
-              .openKeyCursor(createScopeOfflineProtectedRange(scope)),
-            (cursor) => {
-              const entryKey = getEntryKeyFromPrimaryKey(cursor.primaryKey);
-              if (entryKey !== null) protectedEntryKeys.add(entryKey);
-            },
+      await Promise.all(
+        scopes.map(async (scope) => {
+          const scopeId = createScopeId(
+            scope.sessionKey,
+            scope.storeName,
+            scope.kind,
           );
+          const entryKeysToProtect =
+            entryKeysToProtectByScopeId.get(scopeId) ?? new Set<string>();
+          const protectedPrimaryKeys = await openRequestAsPromise<
+            IDBValidKey[]
+          >(
+            watch,
+            protectedIndex.getAllKeys(createScopeOfflineProtectedRange(scope)),
+          );
+          const protectedEntryKeys = new Set<string>();
+          for (const primaryKey of protectedPrimaryKeys) {
+            const entryKey = getEntryKeyFromPrimaryKey(primaryKey);
+            if (entryKey !== null) protectedEntryKeys.add(entryKey);
+          }
 
           for (const entryKey of protectedEntryKeys) {
             if (!entryKeysToProtect.has(entryKey)) {
-              setProtection(scope, entryKey, false);
+              setProtection(scopeId, entryKey, false);
             }
           }
           for (const entryKey of entryKeysToProtect) {
             if (!protectedEntryKeys.has(entryKey)) {
-              setProtection(scope, entryKey, true);
+              setProtection(scopeId, entryKey, true);
             }
           }
-        },
+        }),
       );
       await transactionDone(transaction, watch);
 

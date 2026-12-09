@@ -1006,6 +1006,7 @@ class SessionOfflineCoordinator {
   #hydrated = false;
   #hydrationToken = 0;
   #protectedKeys: string[] = [];
+  #protectedKeySet = new Set<string>();
   #protectedKeysByAdapter = new Map<StorageAdapter, string[]>();
   #hasPersistedSessionSnapshot = false;
   #lastPersistedStatus: GlobalOfflineStatus | null = null;
@@ -1254,6 +1255,7 @@ class SessionOfflineCoordinator {
     }
 
     this.#protectedKeys = [...protectedKeys].sort();
+    this.#protectedKeySet = new Set(this.#protectedKeys);
     setSessionProtectedKeysSnapshot(this.sessionKey, this.#protectedKeys);
     if (this.#uploadsConfig) {
       await this.#restoreStoredUploads();
@@ -1272,6 +1274,7 @@ class SessionOfflineCoordinator {
     config?: OfflineSessionConfig;
     uploads?: OfflineSessionUploadsConfig;
   }): void {
+    const previousOnPersistentStorageError = this.#onPersistentStorageError;
     if (options.adapter !== undefined) {
       this.#adapters.add(options.adapter);
     }
@@ -1325,7 +1328,10 @@ class SessionOfflineCoordinator {
 
     if (!this.#hasCanonicalConfig) return;
 
-    if (options.onPersistentStorageError !== undefined) {
+    if (
+      options.onPersistentStorageError !== undefined &&
+      options.onPersistentStorageError !== previousOnPersistentStorageError
+    ) {
       this.#sessionHandle.dispose();
       this.#sessionHandle = createSessionPersistenceHandle(
         this.sessionKey,
@@ -1335,18 +1341,13 @@ class SessionOfflineCoordinator {
       );
     }
 
-    const nextConfig =
-      options.config === undefined
-        ? this.#canonicalConfig
-        : toCanonicalConfig(options.config);
-
-    if (
-      import.meta.env.DEV &&
-      !sameCanonicalConfig(this.#canonicalConfig, nextConfig)
-    ) {
-      throw new Error(
-        `[tsdf] Incompatible offline session configuration for session "${this.sessionKey}"`,
-      );
+    if (import.meta.env.DEV && options.config !== undefined) {
+      const nextConfig = toCanonicalConfig(options.config);
+      if (!sameCanonicalConfig(this.#canonicalConfig, nextConfig)) {
+        throw new Error(
+          `[tsdf] Incompatible offline session configuration for session "${this.sessionKey}"`,
+        );
+      }
     }
 
     this.#refreshNetworkConfig();
@@ -1637,7 +1638,7 @@ class SessionOfflineCoordinator {
   }
 
   isProtectedKey(key: string): boolean {
-    return this.#protectedKeys.includes(key);
+    return this.#protectedKeySet.has(key);
   }
 
   getClassificationToken(): number {
@@ -2791,16 +2792,18 @@ class SessionOfflineCoordinator {
   }
 
   #syncNetworkListeners(): void {
-    this.#cleanupNetworkListeners?.();
-    this.#cleanupNetworkListeners = null;
+    const shouldListen =
+      this.#canonicalConfig.hasNetworkConfig &&
+      this.#canonicalConfig.networkListenToBrowserEvents &&
+      isWindowAvailable();
 
-    if (
-      !this.#canonicalConfig.hasNetworkConfig ||
-      !this.#canonicalConfig.networkListenToBrowserEvents ||
-      !isWindowAvailable()
-    ) {
+    if (!shouldListen) {
+      this.#cleanupNetworkListeners?.();
+      this.#cleanupNetworkListeners = null;
       return;
     }
+
+    if (this.#cleanupNetworkListeners !== null) return;
 
     const onChange = (): void => {
       void this.refreshNetworkState();
@@ -3868,6 +3871,7 @@ class SessionOfflineCoordinator {
 
     if (!arraysEqual(this.#protectedKeys, nextProtectedKeys)) {
       this.#protectedKeys = nextProtectedKeys;
+      this.#protectedKeySet = new Set(nextProtectedKeys);
       setSessionProtectedKeysSnapshot(this.sessionKey, nextProtectedKeys);
     }
 
@@ -3882,18 +3886,43 @@ class SessionOfflineCoordinator {
             }),
           };
     this.#inMemoryOnlyMutations = inMemoryOnlyMutations;
-    this.store.setPartialState(
-      {
-        entities,
-        attemptedCreationEntityIds,
-        resolutions,
-        hasQueuedMutations,
-        ...statusUpdate,
-      },
-      { action: 'offline-session-aggregate' },
+
+    const currentState = this.store.state;
+    const entitiesChanged = !(
+      (currentState.entities.length === 0 && entities.length === 0) ||
+      deepEqual(currentState.entities, entities)
     );
-    void this.#persistSessionSnapshot();
-    if (publish) this.#publishSnapshot();
+    const attemptedChanged = !arraysEqual(
+      currentState.attemptedCreationEntityIds,
+      attemptedCreationEntityIds,
+    );
+    const resolutionsChanged = !(
+      (currentState.resolutions.length === 0 && resolutions.length === 0) ||
+      deepEqual(currentState.resolutions, resolutions)
+    );
+    const hasQueuedChanged =
+      currentState.hasQueuedMutations !== hasQueuedMutations;
+    const aggregateStateChanged =
+      entitiesChanged ||
+      attemptedChanged ||
+      resolutionsChanged ||
+      hasQueuedChanged ||
+      statusUpdate !== undefined;
+
+    if (aggregateStateChanged) {
+      this.store.setPartialState(
+        {
+          ...(entitiesChanged ? { entities } : {}),
+          ...(attemptedChanged ? { attemptedCreationEntityIds } : {}),
+          ...(resolutionsChanged ? { resolutions } : {}),
+          ...(hasQueuedChanged ? { hasQueuedMutations } : {}),
+          ...statusUpdate,
+        },
+        { action: 'offline-session-aggregate' },
+      );
+      void this.#persistSessionSnapshot();
+      if (publish) this.#publishSnapshot();
+    }
     // Another tab's changes arrive one record at a time (e.g. a superseded
     // queue entry is removed before its replacement is saved), so an upload
     // can look unused in between. The tab that made the change cleans up.
@@ -4096,7 +4125,21 @@ class SessionOfflineCoordinator {
     if (
       this.#hasPersistedSessionSnapshot &&
       this.#lastPersistedStatus !== null &&
-      deepEqual(this.#lastPersistedStatus, this.store.state.status)
+      this.#lastPersistedStatus.isOfflineMode ===
+        this.store.state.status.isOfflineMode &&
+      this.#lastPersistedStatus.isForcedOffline ===
+        this.store.state.status.isForcedOffline &&
+      this.#lastPersistedStatus.isLeader === this.store.state.status.isLeader &&
+      this.#lastPersistedStatus.inMemoryOnlyMutations ===
+        this.store.state.status.inMemoryOnlyMutations &&
+      deepEqual(
+        this.#lastPersistedStatus.network,
+        this.store.state.status.network,
+      ) &&
+      deepEqual(
+        this.#lastPersistedStatus.outage,
+        this.store.state.status.outage,
+      )
     ) {
       return;
     }
@@ -4780,6 +4823,53 @@ export function useGlobalOfflineResolutions(
   });
 }
 
+const emptyInternalOfflineEntities: readonly InternalGlobalOfflineEntity[] = [];
+const emptyPublicOfflineEntities: readonly GlobalOfflineEntity[] = [];
+const storeEntitiesBySessionEntities = new WeakMap<
+  readonly InternalGlobalOfflineEntity[],
+  Map<string, InternalGlobalOfflineEntity[]>
+>();
+const strippedEntitiesByInternalEntities = new WeakMap<
+  readonly InternalGlobalOfflineEntity[],
+  readonly GlobalOfflineEntity[]
+>();
+
+function getStoreEntitiesFromSession(
+  sessionEntities: readonly InternalGlobalOfflineEntity[],
+  storeName: string,
+): readonly InternalGlobalOfflineEntity[] {
+  if (sessionEntities.length === 0) return emptyInternalOfflineEntities;
+
+  let byStore = storeEntitiesBySessionEntities.get(sessionEntities);
+  if (!byStore) {
+    byStore = new Map();
+    for (const entity of sessionEntities) {
+      let list = byStore.get(entity.storeName);
+      if (!list) {
+        list = [];
+        byStore.set(entity.storeName, list);
+      }
+      list.push(entity);
+    }
+    storeEntitiesBySessionEntities.set(sessionEntities, byStore);
+  }
+
+  return byStore.get(storeName) ?? emptyInternalOfflineEntities;
+}
+
+function getStrippedOfflineEntities(
+  entities: readonly InternalGlobalOfflineEntity[],
+): readonly GlobalOfflineEntity[] {
+  if (entities.length === 0) return emptyPublicOfflineEntities;
+
+  let stripped = strippedEntitiesByInternalEntities.get(entities);
+  if (!stripped) {
+    stripped = entities.map(stripInternalEntityPayload);
+    strippedEntitiesByInternalEntities.set(entities, stripped);
+  }
+  return stripped;
+}
+
 /**
  * React hook returning offline entities for a specific store in a session.
  */
@@ -4794,11 +4884,9 @@ export function useOfflineStoreEntitiesWithPayload(args: {
   );
   const entitiesSelector = useCallback(
     (state: SessionStoreState) => {
-      if (!args.storeName) return [];
+      if (!args.storeName) return emptyInternalOfflineEntities;
 
-      return state.entities.filter(
-        (entity) => entity.storeName === args.storeName,
-      );
+      return getStoreEntitiesFromSession(state.entities, args.storeName);
     },
     [args.storeName],
   );
@@ -4815,7 +4903,7 @@ export function useOfflineStoreEntities(args: {
 }): readonly GlobalOfflineEntity[] {
   const entities = useOfflineStoreEntitiesWithPayload(args);
 
-  return useMemo(() => entities.map(stripInternalEntityPayload), [entities]);
+  return getStrippedOfflineEntities(entities);
 }
 
 /**

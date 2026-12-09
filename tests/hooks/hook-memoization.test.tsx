@@ -1354,4 +1354,111 @@ describe('list-query hook memoization', () => {
     hook.rerender();
     expect(hook.result.current).toBe(stableAfterQueue);
   });
+
+  test('useListQuery keeps items array reference stable when an unrelated item in another query updates', async () => {
+    const env = createListQueryStoreTestEnv(initialServerData, {
+      testScenario: { loaded: { tables: ['users', 'products'] } },
+      usesRealTimeUpdates: true,
+      partialResources: {
+        selectFields: (fields, item) => ({
+          id: item.id,
+          name: fields.includes('name') ? item.name : '',
+        }),
+        inferFields: (item) => Object.keys(item),
+        mergeItems: (prev, fetched) =>
+          prev ? { ...prev, ...fetched } : fetched,
+      },
+    });
+
+    let usersRenderCount = 0;
+    let partialUsersRenderCount = 0;
+
+    // Mount two hooks observing the `users` query (full and partial fields)
+    // while mutations target an unrelated `products` item.
+    const usersHook = renderHook(() => {
+      usersRenderCount += 1;
+      return env.apiStore.useListQuery({ tableId: 'users' });
+    });
+    const partialUsersHook = renderHook(() => {
+      partialUsersRenderCount += 1;
+      return env.apiStore.useListQuery(
+        { tableId: 'users' },
+        { fields: ['name'] },
+      );
+    });
+
+    await flushAllTimers();
+
+    const usersItemsBefore = usersHook.result.current.items;
+    const partialUsersItemsBefore = partialUsersHook.result.current.items;
+    const usersRendersBefore = usersRenderCount;
+    const partialUsersRendersBefore = partialUsersRenderCount;
+
+    // Mutate an item belonging only to `products` — `state.items` gets a new
+    // reference, but `users` query items did not change.
+    act(() => {
+      env.apiStore.updateItemState('products||1', (draft) => {
+        draft.name = 'Updated Product 1';
+      });
+    });
+
+    await flushAllTimers();
+
+    // Neither hook should re-render or allocate a new `items` array for an
+    // unrelated item update.
+    expect({
+      usersExtraRenders: usersRenderCount - usersRendersBefore,
+      partialUsersExtraRenders:
+        partialUsersRenderCount - partialUsersRendersBefore,
+      sameUsersItemsRef: usersHook.result.current.items === usersItemsBefore,
+      samePartialUsersItemsRef:
+        partialUsersHook.result.current.items === partialUsersItemsBefore,
+    }).toMatchInlineSnapshot(`
+      partialUsersExtraRenders: 0
+      samePartialUsersItemsRef: '✅'
+      sameUsersItemsRef: '✅'
+      usersExtraRenders: 0
+    `);
+  });
+
+  test('persisted useListQuery does not re-read storage when its parent rerenders', async () => {
+    const env = createListQueryStoreTestEnv(initialServerData, {
+      getSessionKey: () => 'list-query-persisted-rerender-stability',
+      testScenario: { loaded: { tables: ['users'] } },
+      persistentStorage: {
+        adapter: 'local-sync',
+        schema: userRowSchema,
+        itemPayloadSchema: rc_string,
+        queryPayloadSchema: listQueryQueryPayloadSchema,
+      },
+    });
+
+    const query: ListQueryParams = { tableId: 'users' };
+    const hook = renderHook(
+      ({ tick }: { tick: number }) => {
+        void tick;
+        return env.apiStore.useListQuery(query, {
+          disableRefetchOnMount: true,
+        });
+      },
+      { initialProps: { tick: 0 } },
+    );
+
+    await flushAllTimers();
+
+    // Count localStorage reads during unrelated parent rerenders after initial
+    // hydration has already settled.
+    const getItemSpy = vi.spyOn(Storage.prototype, 'getItem');
+    hook.rerender({ tick: 1 });
+    hook.rerender({ tick: 2 });
+    hook.rerender({ tick: 3 });
+    await flushAllTimers();
+
+    const storageReadsDuringRerenders = getItemSpy.mock.calls.length;
+    getItemSpy.mockRestore();
+
+    // Stable store-scoped preload closures ensure parent rerenders do not
+    // re-run preload or fetch effects against persistent storage.
+    expect(storageReadsDuringRerenders).toBe(0);
+  });
 });

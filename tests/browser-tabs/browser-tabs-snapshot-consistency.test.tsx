@@ -1165,7 +1165,6 @@ test('confirmed list query snapshots do not overwrite a local in-flight mutation
     time  |
     0     | <optimistic-query-snapshot-received (value: {"queryKey":"{tableId:\\"users\\"}","itemCount":2})
     .     | <optimistic-item-snapshot-received (value: {"id":1,"name":"Zoe"})
-    .     | <optimistic-query-snapshot-received (value: {"queryKey":"{tableId:\\"users\\"}","itemCount":2})
     1ms   | server-data-changed (value: {"id":1,"name":"Aaron"})
     11ms  | 🔴 >list-fetch-started
     811ms | 🔴 <list-fetch-finished (value: {"count":2})
