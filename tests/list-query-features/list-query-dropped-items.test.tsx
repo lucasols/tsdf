@@ -52,6 +52,17 @@ const activeUsersQuery: ListQueryParams = {
 const allUsersQuery: ListQueryParams = { tableId: 'users' };
 
 type Env = ReturnType<typeof createListQueryStoreTestEnv>;
+type EnvOptions = NonNullable<
+  Parameters<typeof createListQueryStoreTestEnv>[1]
+>;
+
+/** A users store whose `fetchListFn` returns `invalidateDroppedItems: true`. */
+function createUsersEnv(options: EnvOptions = {}): Env {
+  return createListQueryStoreTestEnv(createUsers(), {
+    invalidateDroppedItems: true,
+    ...options,
+  });
+}
 
 /** Another person deactivates the user: the server changes without the app doing anything. */
 function deactivateUserOnServer(env: Env, userId: number) {
@@ -94,9 +105,69 @@ function renderUserHook(env: Env, itemId: string) {
   return renders;
 }
 
+test('only the queries whose response asks for it invalidate the items they drop', async () => {
+  const activeProductsQuery: ListQueryParams = {
+    tableId: 'products',
+    filters: [{ op: 'eq', field: 'active', value: true }],
+  };
+
+  const tables: Tables = {
+    ...createUsers(),
+    products: range(1, 3).map((id) => ({
+      id,
+      name: `Product ${id}`,
+      active: true,
+    })),
+  };
+
+  const env = createListQueryStoreTestEnv(tables, {
+    testScenario: {
+      loaded: { queries: [activeUsersQuery, activeProductsQuery] },
+    },
+    // The app decides per query: only the users lists return the flag
+    invalidateDroppedItems: (query) => query.tableId === 'users',
+  });
+
+  // A user and a product are deactivated, and both lists are refetched
+  deactivateUserOnServer(env, 2);
+  env.serverTable.updateItem('products||2', { active: false });
+  env.scheduleFetch('highPriority', activeUsersQuery);
+  env.scheduleFetch('highPriority', activeProductsQuery);
+  await flushAllTimers();
+
+  // Both left their list
+  expect(getUsersInQuery(env, activeUsersQuery)).toMatchInlineSnapshot(
+    `['User 1 (active)', 'User 3 (active)', 'User 4 (active)']`,
+  );
+  expect(getUsersInQuery(env, activeProductsQuery)).toMatchInlineSnapshot(
+    `['Product 1 (active)', 'Product 3 (active)']`,
+  );
+
+  const userRenders = renderUserHook(env, 'users||2');
+  const productRenders = renderUserHook(env, 'products||2');
+  await flushAllTimers();
+
+  // The user is refetched
+  expect(userRenders.changesSnapshot).toMatchInlineSnapshot(`
+    "
+    -> status: success ⋅ user: User 2 (active)
+    -> status: refetching ⋅ user: User 2 (active)
+    -> status: success ⋅ user: User 2 (inactive)
+    "
+  `);
+  // The products list did not return `invalidateDroppedItems`, so the cached
+  // product is left alone: keeping it fresh is up to the app
+  expect(productRenders.changesSnapshot).toMatchInlineSnapshot(`
+    "
+    -> status: success ⋅ user: Product 2 (active)
+    "
+  `);
+  expect(getItemRequests(env)).toMatchInlineSnapshot(`- itemId: 'users||2'`);
+});
+
 describe('items dropped by a complete list refetch', () => {
   test('a user who left the list is refetched by an item hook that mounts later', async () => {
-    const env = createListQueryStoreTestEnv(createUsers(), {
+    const env = createUsersEnv({
       testScenario: { loaded: { queries: [activeUsersQuery] } },
       // Real-time stores trust the cache: hooks don't refetch on mount
       usesRealTimeUpdates: true,
@@ -144,7 +215,7 @@ describe('items dropped by a complete list refetch', () => {
   });
 
   test('a mounted item hook refetches as soon as the list refetch drops its item', async () => {
-    const env = createListQueryStoreTestEnv(createUsers(), {
+    const env = createUsersEnv({
       // The user is also in a second loaded list, which is not refetched
       testScenario: { loaded: { queries: [activeUsersQuery, allUsersQuery] } },
     });
@@ -180,9 +251,7 @@ describe('items dropped by a complete list refetch', () => {
   });
 
   test('a hook of a partial resources store refetches the fields it reads of a dropped item', async () => {
-    const env = createListQueryStoreTestEnv(createUsers(), {
-      partialResources: listInferFieldsConfig,
-    });
+    const env = createUsersEnv({ partialResources: listInferFieldsConfig });
 
     // The list is loaded with the fields its rows show
     const { unmount: unmountList } = renderHook(() =>
@@ -229,8 +298,99 @@ describe('items dropped by a complete list refetch', () => {
     `);
   });
 
+  test('another list that reloads only some fields of the dropped item does not keep its other fields fresh', async () => {
+    const env = createUsersEnv({ partialResources: listInferFieldsConfig });
+
+    // Two lists of the same table, each loading the fields its rows show
+    renderHook(() => {
+      env.apiStore.useListQuery(allUsersQuery, { fields: ['name'] });
+      env.apiStore.useListQuery(activeUsersQuery, {
+        fields: ['name', 'active'],
+      });
+    });
+    await flushAllTimers();
+    env.serverTable.clearFetchHistory();
+
+    // Both lists are refetched at the same time: the list of all users
+    // reloads only the name of User 2, and then the active users list comes
+    // back without them
+    deactivateUserOnServer(env, 2);
+    act(() => {
+      env.apiStore.invalidateQueryAndItems({
+        queryPayload: (query) => query.tableId === 'users',
+        itemPayload: false,
+      });
+    });
+    await flushAllTimers();
+
+    const renders = createLoggerStore();
+    renderHook(() => {
+      const { data, status } = env.apiStore.useItem('users||2', {
+        fields: ['active'],
+        disableRefetchOnMount: true,
+        returnRefetchingStatus: true,
+      });
+
+      renders.add({ status, active: data?.active });
+    });
+    await flushAllTimers();
+
+    // The name reloaded by the other list says nothing about `active`
+    expect(renders.changesSnapshot).toMatchInlineSnapshot(`
+      "
+      -> status: success ⋅ active: ✅
+      -> status: refetching ⋅ active: ✅
+      -> status: success ⋅ active: ❌
+      "
+    `);
+    expect(getItemRequests(env)).toMatchInlineSnapshot(`
+      - fields: ['active']
+        itemId: 'users||2'
+    `);
+  });
+
+  test('a complete refetch split in chunks also invalidates the item it no longer has', async () => {
+    const env = createUsersEnv({
+      // Refetches of more than 2 items are split in parallel requests
+      offsetPagination: { maxInvalidationLimit: 2 },
+    });
+
+    // The 4 active users are loaded in two pages
+    env.scheduleFetch('highPriority', activeUsersQuery, 2);
+    await flushAllTimers();
+    env.apiStore.loadMore(activeUsersQuery, 2);
+    await flushAllTimers();
+    env.serverTable.clearFetchHistory();
+
+    deactivateUserOnServer(env, 2);
+    env.scheduleFetch('highPriority', activeUsersQuery, 4);
+    await flushAllTimers();
+
+    // The 4 loaded positions were refetched in two requests, and the last
+    // one reports that the list is complete
+    expect(
+      env.serverTable
+        .getRequestHistory('list', { includeTime: false })
+        .map(({ returned_items }) => returned_items),
+    ).toMatchInlineSnapshot(`[2, 1]`);
+    expect(getUsersInQuery(env, activeUsersQuery)).toMatchInlineSnapshot(
+      `['User 1 (active)', 'User 3 (active)', 'User 4 (active)']`,
+    );
+
+    const renders = renderUserHook(env, 'users||2');
+    await flushAllTimers();
+
+    expect(renders.changesSnapshot).toMatchInlineSnapshot(`
+      "
+      -> status: success ⋅ user: User 2 (active)
+      -> status: refetching ⋅ user: User 2 (active)
+      -> status: success ⋅ user: User 2 (inactive)
+      "
+    `);
+  });
+
   test('an item deleted on the server stops being shown as successfully loaded', async () => {
-    const env = createListQueryStoreTestEnv(createUsers(), {
+    const env = createUsersEnv({
       testScenario: { loaded: { queries: [activeUsersQuery] } },
     });
 
@@ -270,7 +430,7 @@ describe('items dropped by a complete list refetch', () => {
 
 describe('items missing from a list for other reasons are not flagged', () => {
   test('a truncated result does not prove that a missing item changed', async () => {
-    const env = createListQueryStoreTestEnv(createUsers());
+    const env = createUsersEnv();
 
     // Only the first 2 of the 4 active users are loaded
     env.scheduleFetch('highPriority', activeUsersQuery, 2);
@@ -300,7 +460,7 @@ describe('items missing from a list for other reasons are not flagged', () => {
   });
 
   test('loading the last page with load more does not flag the items of the previous pages', async () => {
-    const env = createListQueryStoreTestEnv(createUsers(), {
+    const env = createUsersEnv({
       offsetPagination: { maxInvalidationLimit: 100 },
     });
 
@@ -330,8 +490,57 @@ describe('items missing from a list for other reasons are not flagged', () => {
     expect(getItemRequests(env)).toMatchInlineSnapshot(`[]`);
   });
 
+  test('a predicate keeps the item that already has the change and refetches the others', async () => {
+    const env = createUsersEnv({
+      testScenario: { loaded: { queries: [activeUsersQuery] } },
+      // A user that left the active list and is still cached as active is
+      // the stale one; a user already cached as inactive needs no refetch
+      invalidateDroppedItems: () => (user) => user.active === true,
+    });
+
+    // The user deactivates User 2 in this app: the mutation writes the final
+    // state to the cached item, but the list is only updated by its refetch
+    const mutation = env.performClientItemUpdateAction(
+      'users||2',
+      { active: false },
+      { withOptimisticUpdate: true },
+    );
+    await flushAllTimers();
+    await mutation;
+
+    // Meanwhile someone else deactivated User 3
+    deactivateUserOnServer(env, 3);
+
+    // The list is revalidated and comes back without both users
+    env.scheduleFetch('highPriority', activeUsersQuery);
+    await flushAllTimers();
+    expect(getUsersInQuery(env, activeUsersQuery)).toMatchInlineSnapshot(
+      `['User 1 (active)', 'User 4 (active)']`,
+    );
+
+    const user2Renders = renderUserHook(env, 'users||2');
+    const user3Renders = renderUserHook(env, 'users||3');
+    await flushAllTimers();
+
+    // User 2 already has the change: no request
+    expect(user2Renders.changesSnapshot).toMatchInlineSnapshot(`
+      "
+      -> status: success ⋅ user: User 2 (inactive)
+      "
+    `);
+    // User 3 was cached as active: refetched
+    expect(user3Renders.changesSnapshot).toMatchInlineSnapshot(`
+      "
+      -> status: success ⋅ user: User 3 (active)
+      -> status: refetching ⋅ user: User 3 (active)
+      -> status: success ⋅ user: User 3 (inactive)
+      "
+    `);
+    expect(getItemRequests(env)).toMatchInlineSnapshot(`- itemId: 'users||3'`);
+  });
+
   test('an item removed from the list by an optimistic update keeps the data of its mutation', async () => {
-    const env = createListQueryStoreTestEnv(createUsers(), {
+    const env = createUsersEnv({
       testScenario: { loaded: { queries: [activeUsersQuery] } },
       optimisticListUpdates: [
         {
@@ -371,7 +580,7 @@ describe('items missing from a list for other reasons are not flagged', () => {
   });
 
   test('an item deleted from the state stays deleted after the list refetch', async () => {
-    const env = createListQueryStoreTestEnv(createUsers(), {
+    const env = createUsersEnv({
       testScenario: { loaded: { queries: [activeUsersQuery] } },
     });
 
@@ -399,7 +608,7 @@ describe('items missing from a list for other reasons are not flagged', () => {
 
 describe('items fetched while the list request was in flight', () => {
   test('a realtime event that refetches the item and its list fetches the item once', async () => {
-    const env = createListQueryStoreTestEnv(createUsers(), {
+    const env = createUsersEnv({
       testScenario: { loaded: { queries: [activeUsersQuery] } },
       usesRealTimeUpdates: true,
     });
@@ -442,8 +651,48 @@ describe('items fetched while the list request was in flight', () => {
     ).toMatchInlineSnapshot(`['list', 'item']`);
   });
 
+  test('an item whose request is still in flight when the list drops it is not fetched again', async () => {
+    const env = createUsersEnv({
+      testScenario: { loaded: { queries: [activeUsersQuery] } },
+    });
+
+    // A slow request of User 2 starts before the list request
+    env.serverTable.setFetchDurations('users||2', 2_000);
+    env.scheduleItemFetch('highPriority', 'users||2');
+    await advanceTime(100);
+
+    deactivateUserOnServer(env, 2);
+    env.scheduleFetch('highPriority', activeUsersQuery);
+    await flushAllTimers();
+
+    // The list came back without User 2 while their request was in flight:
+    // that request brings the data, so no second one is made
+    expect(env.timelineString).toMatchInlineSnapshot(`
+      "
+      time  |
+      0     | scheduled-fetch-triggered
+      10ms  | 🔴 >fetch-started
+      100ms | server-data-changed (value: {"active":false})
+      .     | scheduled-fetch-triggered
+      110ms | 🟠 >list-fetch-started
+      910ms | 🟠 <list-fetch-finished (value: {"count":3})
+      2.01s | 🔴 <fetch-finished (value: {"id":2,"name":"User 2","active":false})
+      "
+    `);
+
+    const renders = renderUserHook(env, 'users||2');
+    await flushAllTimers();
+
+    expect(renders.changesSnapshot).toMatchInlineSnapshot(`
+      "
+      -> status: success ⋅ user: User 2 (inactive)
+      "
+    `);
+    expect(getItemRequests(env)).toMatchInlineSnapshot(`- itemId: 'users||2'`);
+  });
+
   test('an item fetched after the list request started is not flagged', async () => {
-    const env = createListQueryStoreTestEnv(createUsers(), {
+    const env = createUsersEnv({
       testScenario: { loaded: { queries: [activeUsersQuery] } },
     });
 
@@ -493,13 +742,13 @@ describe('browser tabs', () => {
     const sharedServerTableState =
       createSharedListQueryServerTableState(createUsers());
 
-    const envA = createListQueryStoreTestEnv(createUsers(), {
+    const envA = createUsersEnv({
       id,
       sharedServerTableState,
       browserTabsTransportFactory: transportFactory,
       testScenario: { loaded: { queries: [activeUsersQuery] } },
     });
-    const envB = createListQueryStoreTestEnv(createUsers(), {
+    const envB = createUsersEnv({
       id,
       sharedServerTableState,
       browserTabsTransportFactory: transportFactory,
@@ -530,6 +779,52 @@ describe('browser tabs', () => {
 
     expect(renders.changesSnapshot).toMatchInlineSnapshot(`
       "
+      -> status: success ⋅ user: User 2 (active)
+      -> status: refetching ⋅ user: User 2 (active)
+      -> status: success ⋅ user: User 2 (inactive)
+      "
+    `);
+    expect(getItemRequests(envB)).toMatchInlineSnapshot(`- itemId: 'users||2'`);
+  });
+
+  test('a tab that shows the dropped item without having its list loaded refetches it too', async () => {
+    const transportFactory = createInMemoryBrowserTabsTransportFactory();
+    const id = getNextStoreId('list-query-dropped-items-detail-tab');
+    const sharedServerTableState =
+      createSharedListQueryServerTableState(createUsers());
+
+    const envA = createUsersEnv({
+      id,
+      sharedServerTableState,
+      browserTabsTransportFactory: transportFactory,
+      testScenario: { loaded: { queries: [activeUsersQuery] } },
+    });
+    // Tab B only has User 2 cached, e.g. it is on the page of that user
+    const envB = createUsersEnv({
+      id,
+      sharedServerTableState,
+      browserTabsTransportFactory: transportFactory,
+      testScenario: { loaded: { items: ['users||2'] } },
+    });
+
+    const renders = renderUserHook(envB, 'users||2');
+    await flushAllTimers();
+
+    renders.addMark('tab A refetches the list after User 2 was deactivated');
+    deactivateUserOnServer(envA, 2);
+    act(() => {
+      envA.scheduleFetch('highPriority', activeUsersQuery);
+    });
+    await flushAllTimers();
+
+    // Tab B has no use for the list, but it learns that User 2 changed
+    expect(envB.apiStore.getQueryState(activeUsersQuery)).toBeUndefined();
+    expect(renders.changesSnapshot).toMatchInlineSnapshot(`
+      "
+      -> status: success ⋅ user: User 2 (active)
+
+      >>> tab A refetches the list after User 2 was deactivated
+
       -> status: success ⋅ user: User 2 (active)
       -> status: refetching ⋅ user: User 2 (active)
       -> status: success ⋅ user: User 2 (inactive)

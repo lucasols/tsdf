@@ -1259,9 +1259,10 @@ export type ListQueryBrowserTabsMessage<
       query: TSFDListQuery<QueryPayload>;
       items: ListQuerySnapshotItemEntry<ItemState, ItemPayload>[];
       /**
-       * Items the sender flagged as stale because the fetch behind this
-       * snapshot, started at `fetchStartedAt`, returned the complete list
-       * without them. Receivers flag their own cached copies too.
+       * Items the sender invalidated because the fetch behind this snapshot,
+       * started at `fetchStartedAt`, returned the complete list without them
+       * and asked for it (`invalidateDroppedItems`). Receivers invalidate
+       * their own cached copies too.
        */
       droppedItems?: { itemKeys: string[]; fetchStartedAt: number };
     })
@@ -1389,9 +1390,10 @@ type ListQueryStoreOptionsBase<
   onInvalidateQuery?: OnListQueryInvalidate<QueryPayload>;
   /**
    * Called when an already-loaded item is invalidated, including an item the
-   * store invalidates by itself because a complete list refetch no longer has
-   * it (see `docs/invalidation.md`). Not called for an item the invalidation
-   * leaves alone: an unsent offline creation (see `docs/offline.md`).
+   * store invalidates by itself because a `fetchListFn` response with
+   * `invalidateDroppedItems` no longer has it (see `docs/invalidation.md`).
+   * Not called for an item the invalidation leaves alone: an unsent offline
+   * creation (see `docs/offline.md`).
    */
   onInvalidateItem?: OnListQueryItemInvalidate<ItemState, ItemPayload>;
   /** Observes request scheduler lifecycle events for this store. */
@@ -2879,7 +2881,9 @@ export function createListQueryStore<
    * though nothing invalidated it. Invalidates them like a server push would,
    * and returns the invalidated ones.
    *
-   * Items whose data may be newer than the list response are left alone.
+   * Items whose data may be newer than the list response are left alone. With
+   * partial resources a fetch may have loaded only some fields, so it does not
+   * vouch for the item and the item is invalidated anyway.
    */
   function invalidateItemsDroppedFromQuery(
     itemKeys: string[],
@@ -2892,23 +2896,29 @@ export function createListQueryStore<
       const itemQuery = store.state.itemQueries[itemKey];
       // Deleted locally, or never cached
       if (!itemQuery) continue;
-      // A fetch in flight brings its own fresh data
-      if (itemQuery.status === 'loading' || itemQuery.status === 'refetching') {
-        continue;
-      }
 
       const scheduler = getKnownItemScheduler(itemKey);
       if (!scheduler) continue;
       // The mutation owns the item until it ends
       if (scheduler.isMutationInProgress(itemKey)) continue;
 
-      const lastFetchStartedAt =
-        scheduler.getLastFetchStartTimeForRequest(itemKey);
-      if (
-        lastFetchStartedAt !== undefined &&
-        lastFetchStartedAt >= listFetchStartedAt
-      ) {
-        continue;
+      if (!partialResources) {
+        // A fetch in flight brings its own fresh data
+        if (
+          itemQuery.status === 'loading' ||
+          itemQuery.status === 'refetching'
+        ) {
+          continue;
+        }
+
+        const lastFetchStartedAt =
+          scheduler.getLastFetchStartTimeForRequest(itemKey);
+        if (
+          lastFetchStartedAt !== undefined &&
+          lastFetchStartedAt >= listFetchStartedAt
+        ) {
+          continue;
+        }
       }
 
       invalidatedItemKeys.push(itemKey);
@@ -3520,12 +3530,6 @@ export function createListQueryStore<
 
     queryInvalidationWasTriggered.delete(message.queryKey);
     pruneItemInvalidationTracking();
-    if (message.droppedItems) {
-      invalidateItemsDroppedFromQuery(
-        message.droppedItems.itemKeys,
-        message.droppedItems.fetchStartedAt,
-      );
-    }
     lastQuerySyncVersions.set(
       message.queryKey,
       toBrowserTabsSyncVersion(message, message.consistency),
@@ -3689,6 +3693,15 @@ export function createListQueryStore<
     const currentVersion = lastQuerySyncVersions.get(message.queryKey);
     if (!isBrowserTabsSyncVersionNewer(candidateVersion, currentVersion)) {
       return;
+    }
+
+    // The dropped items are stale in this tab too, whether or not it applies
+    // the snapshot: it may cache them without having the query loaded
+    if (message.droppedItems) {
+      invalidateItemsDroppedFromQuery(
+        message.droppedItems.itemKeys,
+        message.droppedItems.fetchStartedAt,
+      );
     }
 
     const localQuery = store.state.queries[message.queryKey];

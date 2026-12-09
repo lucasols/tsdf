@@ -39,6 +39,7 @@ import {
   snapshotIsFullyLoaded,
 } from './itemFieldUtils';
 import {
+  type FetchListFnReturn,
   type FieldsInput,
   type ItemLoadedFields,
   type OffsetPaginationConfig,
@@ -77,12 +78,7 @@ export type NormalizedFetchListFn<
   offset: number,
   limit: number,
   options: { signal: AbortSignal; fields?: string[] },
-) => Promise<
-  MaybeTSDFResult<{
-    items: { itemPayload: ItemPayload; data: ItemState }[];
-    hasMore: boolean;
-  }>
->;
+) => Promise<MaybeTSDFResult<FetchListFnReturn<ItemState, ItemPayload>>>;
 
 type CreateFetchApiOptions<
   ItemState extends ValidStoreState,
