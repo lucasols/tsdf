@@ -167,6 +167,10 @@ Key points:
 - `itemLoadedFields` / `itemFieldInvalidationFields` are used by [Partial Resources](./partial-resources.md)
 - Derived query results are hook-level computed views only; they are not stored in `queries`
 
+### Items that leave a query
+
+A list fetch writes only the items it returns. When a refetch returns the complete list (`hasMore: false`) without an item that was in the query, the item is removed from the query's `items` and, when `fetchItemFn` is configured, its cached data is invalidated: it left the list because it changed on the server, so item hooks refetch it instead of showing the old data. Truncated results and `loadMore` pages invalidate nothing. See [Invalidation](./invalidation.md#items-dropped-from-a-refetched-list) for the rules.
+
 ## Derived Queries
 
 `derivedQueries` lets hooks resolve a list query from locally materialized items

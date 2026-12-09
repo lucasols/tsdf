@@ -38,9 +38,9 @@ function applyFetchedItems<
   getItemKey: (params: ItemPayload) => string,
   partialResources: PartialResourcesConfig<ItemState> | undefined,
   appendToExisting: boolean,
-) {
+): Set<string> | undefined {
   const query = draft.queries[queryKey];
-  if (!query) return;
+  if (!query) return undefined;
 
   query.status = 'success';
   query.wasLoaded = true;
@@ -103,6 +103,8 @@ function applyFetchedItems<
       };
     }
   }
+
+  return existingItemKeys;
 }
 
 export async function executeQueryFetch<
@@ -121,6 +123,12 @@ export async function executeQueryFetch<
   errorNormalizer: (exception: Error) => StoreError,
   getItemKey: (params: ItemPayload) => string,
   updateItemSchedulerTiming: (itemKey: string, startTime: number) => void,
+  /**
+   * Receives the items that were in a query and are missing from a response
+   * that has the complete list: they changed on the server, so their cached
+   * data is stale.
+   */
+  onItemsDropped: ((queryKey: string, itemKeys: string[]) => void) | undefined,
   partialResources?: PartialResourcesConfig<ItemState>,
   offsetPagination?: OffsetPaginationConfig,
   offlineController?: OfflineAwareFetchController | null,
@@ -284,9 +292,18 @@ export async function executeQueryFetch<
           return;
         }
 
+        // Only a response with the complete list proves that a missing item
+        // left it: an item missing from a truncated result may just be past
+        // its end, and an appended page drops nothing.
+        const itemKeysBeforeFetch =
+          onItemsDropped && !appendToExisting && !hasMore
+            ? store.state.queries[queryKey]?.items
+            : undefined;
+        let fetchedItemKeys: Set<string> | undefined;
+
         store.produceState(
           (draft) => {
-            applyFetchedItems(
+            fetchedItemKeys = applyFetchedItems(
               draft,
               queryKey,
               allItems,
@@ -305,6 +322,16 @@ export async function executeQueryFetch<
             getItemKey(itemPayload),
             fetchCtx.getStartTime(),
           );
+        }
+
+        if (onItemsDropped && itemKeysBeforeFetch && fetchedItemKeys) {
+          const fetchedKeys = fetchedItemKeys;
+          const droppedItemKeys = itemKeysBeforeFetch.filter(
+            (itemKey) => !fetchedKeys.has(itemKey),
+          );
+          if (droppedItemKeys.length > 0) {
+            onItemsDropped(queryKey, droppedItemKeys);
+          }
         }
 
         results.set(queryKey, true);

@@ -133,3 +133,24 @@ TSDF automatically invalidates data in these scenarios:
 - **Mutation success with `revalidateOnSuccess`**: Affected data is invalidated to fetch the server's actual state
 - **Window focus**: When `revalidateOnWindowFocus` is enabled, all data is invalidated with `lowPriority`
 - **Transport reconnect**: When `onTransportReconnect()` is called, all data is invalidated with `realtimeUpdate` priority. See [Real-Time Updates](./real-time-updates.md)
+- **Item dropped from a refetched list** (List Query Store): When a query is refetched and its complete result no longer has an item, that item is invalidated. See [below](#items-dropped-from-a-refetched-list)
+
+### Items dropped from a refetched list
+
+A list query result only writes the items it returns. An item that was in the query and is missing from the new result left the list on the server (for example, a deactivated user in a list of active users, or a deleted record), so its cached data is stale even though nothing invalidated it. Without a flag, an item hook with `disableRefetchOnMount` (the default when `usesRealTimeUpdates` is on) would keep serving that data as fresh.
+
+When a List Query Store with a `fetchItemFn` gets such a result, it invalidates the missing items as `store.invalidateItem(...)` would: mounted item hooks refetch them, later mounts fetch them even with `disableRefetchOnMount`, and `onInvalidateItem` is called. The priority is `realtimeUpdate` when `usesRealTimeUpdates` is on and `highPriority` otherwise. An item that no longer exists on the server ends in the `error` status of its failed `fetchItemFn` request, with its cached data kept.
+
+An item is invalidated only when its absence proves a change:
+
+- The result is the complete list (`hasMore: false`) and replaces the loaded one. A truncated result (`hasMore: true`) invalidates nothing, because a missing item may just be past the loaded window, and a page appended by `loadMore` in [offset mode](./offset-pagination.md) drops nothing.
+- The item was removed by the server response. Items removed locally (`deleteItemState`, [optimistic list updates](./optimistic-list-updates.md)) are already out of the query when the response arrives.
+- The cached item is older than the list request. An item that is being fetched, has a mutation in progress, or was fetched after the list request started is left alone.
+
+The item is invalidated even when another loaded query still has it: the data shown by that query is the same stale data, and it is updated when the item is refetched. The other query itself is not invalidated.
+
+With [Partial Resources](./partial-resources.md), all the loaded fields of the item are invalidated, and each hook refetches the fields it reads.
+
+Tabs that receive the list result from another tab through [Browser Tabs Sync](./browser-tabs-sync.md) invalidate the same items.
+
+A query whose complete result changes without its items changing (for example, a "top 10" list that returns `hasMore: false`) pays one extra item request for each dropped item that an item hook reads.

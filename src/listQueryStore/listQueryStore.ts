@@ -1258,6 +1258,12 @@ export type ListQueryBrowserTabsMessage<
       consistency: SnapshotConsistency;
       query: TSFDListQuery<QueryPayload>;
       items: ListQuerySnapshotItemEntry<ItemState, ItemPayload>[];
+      /**
+       * Items the sender flagged as stale because the fetch behind this
+       * snapshot, started at `fetchStartedAt`, returned the complete list
+       * without them. Receivers flag their own cached copies too.
+       */
+      droppedItems?: { itemKeys: string[]; fetchStartedAt: number };
     })
   | (BrowserTabsMessageMeta & {
       kind: 'list-item-snapshot';
@@ -1382,9 +1388,10 @@ type ListQueryStoreOptionsBase<
   /** Called when an already-loaded query is invalidated. */
   onInvalidateQuery?: OnListQueryInvalidate<QueryPayload>;
   /**
-   * Called when an already-loaded item is invalidated. Not called for an item
-   * the invalidation leaves alone: an unsent offline creation (see
-   * `docs/offline.md`).
+   * Called when an already-loaded item is invalidated, including an item the
+   * store invalidates by itself because a complete list refetch no longer has
+   * it (see `docs/invalidation.md`). Not called for an item the invalidation
+   * leaves alone: an unsent offline creation (see `docs/offline.md`).
    */
   onInvalidateItem?: OnListQueryItemInvalidate<ItemState, ItemPayload>;
   /** Observes request scheduler lifecycle events for this store. */
@@ -2070,6 +2077,7 @@ export function createListQueryStore<
   function publishQuerySnapshot(
     queryKey: string,
     consistency: SnapshotConsistency = currentBroadcastConsistency,
+    droppedItems?: { itemKeys: string[]; fetchStartedAt: number },
   ): void {
     if (remoteApplyDepth > 0) return;
 
@@ -2083,6 +2091,7 @@ export function createListQueryStore<
       consistency,
       query,
       items,
+      droppedItems,
     });
     if (!message) return;
 
@@ -2273,7 +2282,7 @@ export function createListQueryStore<
         startedAt,
       });
     },
-    ({ requests, results, startedAt, duration }) => {
+    ({ requests, results, startedAt, duration, droppedItemKeys }) => {
       pruneItemInvalidationTracking();
       const successfulQueryKeys = requests
         .filter(({ requestId }) => results.get(requestId) === true)
@@ -2302,7 +2311,18 @@ export function createListQueryStore<
         });
 
         for (const queryKey of successfulQueryKeys) {
-          publishQuerySnapshot(queryKey, 'confirmed');
+          const droppedFromQuery = droppedItemKeys?.get(queryKey);
+          const invalidatedItemKeys = droppedFromQuery
+            ? invalidateItemsDroppedFromQuery(droppedFromQuery, startedAt)
+            : undefined;
+
+          publishQuerySnapshot(
+            queryKey,
+            'confirmed',
+            invalidatedItemKeys && invalidatedItemKeys.length > 0
+              ? { itemKeys: invalidatedItemKeys, fetchStartedAt: startedAt }
+              : undefined,
+          );
         }
       }
     },
@@ -2850,6 +2870,59 @@ export function createListQueryStore<
         persistence.restoredItemKeys.delete(itemKey);
       }
     }
+  }
+
+  /**
+   * A response with the complete list of a query, from a request started at
+   * `listFetchStartedAt`, no longer has `itemKeys`: they changed on the server
+   * (e.g. they stopped matching the query), so their cached data is stale even
+   * though nothing invalidated it. Invalidates them like a server push would,
+   * and returns the invalidated ones.
+   *
+   * Items whose data may be newer than the list response are left alone.
+   */
+  function invalidateItemsDroppedFromQuery(
+    itemKeys: string[],
+    listFetchStartedAt: number,
+  ): string[] {
+    const invalidatedItemKeys: string[] = [];
+    const payloads: ItemPayload[] = [];
+
+    for (const itemKey of itemKeys) {
+      const itemQuery = store.state.itemQueries[itemKey];
+      // Deleted locally, or never cached
+      if (!itemQuery) continue;
+      // A fetch in flight brings its own fresh data
+      if (itemQuery.status === 'loading' || itemQuery.status === 'refetching') {
+        continue;
+      }
+
+      const scheduler = getKnownItemScheduler(itemKey);
+      if (!scheduler) continue;
+      // The mutation owns the item until it ends
+      if (scheduler.isMutationInProgress(itemKey)) continue;
+
+      const lastFetchStartedAt =
+        scheduler.getLastFetchStartTimeForRequest(itemKey);
+      if (
+        lastFetchStartedAt !== undefined &&
+        lastFetchStartedAt >= listFetchStartedAt
+      ) {
+        continue;
+      }
+
+      invalidatedItemKeys.push(itemKey);
+      payloads.push(itemQuery.payload);
+    }
+
+    if (payloads.length > 0) {
+      invalidateItem(
+        payloads,
+        usesRealTimeUpdates ? 'realtimeUpdate' : 'highPriority',
+      );
+    }
+
+    return invalidatedItemKeys;
   }
 
   function pruneItemInvalidationTracking(): void {
@@ -3447,6 +3520,12 @@ export function createListQueryStore<
 
     queryInvalidationWasTriggered.delete(message.queryKey);
     pruneItemInvalidationTracking();
+    if (message.droppedItems) {
+      invalidateItemsDroppedFromQuery(
+        message.droppedItems.itemKeys,
+        message.droppedItems.fetchStartedAt,
+      );
+    }
     lastQuerySyncVersions.set(
       message.queryKey,
       toBrowserTabsSyncVersion(message, message.consistency),

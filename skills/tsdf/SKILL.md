@@ -164,7 +164,7 @@ Check more on docs: `docs/mutations.md`.
 | `CollectionStore` | `invalidateItem(payload \| payload[] \| filterFn, priority?)`                                                                    |
 | `ListQueryStore`  | `invalidateQueryAndItems({ all: true, fields?, type? } \| { queryPayload, itemPayload, fields?, type? })`, `invalidateItem(...)` |
 
-Same-or-higher pending invalidations swallow lower ones. Hooks with `disableRefetches` only refetch on `idle`/`error`; with `disableRefetchOnMount` only on explicit invalidation or first load. Window focus and transport reconnect can also auto-invalidate.
+Same-or-higher pending invalidations swallow lower ones. Hooks with `disableRefetches` only refetch on `idle`/`error`; with `disableRefetchOnMount` only on explicit invalidation or first load. Window focus and transport reconnect can also auto-invalidate, and a List Query item missing from a complete (`hasMore: false`) list refetch is invalidated automatically.
 
 Utilities: use `GET_ALL` as the all-payload predicate and `{ all: true }` to invalidate every List Query query and item.
 
