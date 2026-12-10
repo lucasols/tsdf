@@ -1975,7 +1975,7 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
       );
       const scopes = scopePrimaryKeys
         .map((primaryKey) => getScopeFromPrimaryKey(primaryKey))
-        .filter((scope): scope is AsyncStorageNamespaceScope => scope !== null);
+        .filter((scope) => scope !== null);
       const protectedIndex = store.index('byScopeOfflineProtected');
 
       await Promise.all(

@@ -548,6 +548,9 @@ describe('indexeddb persistent storage adapter', () => {
     // of the 20 entry rows in IndexedDB.
     const indexState =
       await driver.__tsdfManagedStorage.readNamespaceIndexState(scope);
+    if (!indexState.entries) {
+      throw new Error('Expected namespace index entries to be present');
+    }
     const puts = vi.spyOn(IDBObjectStore.prototype, 'put');
     await driver.__tsdfManagedStorage.persistNamespaceIndexState(scope, {
       entries: indexState.entries,

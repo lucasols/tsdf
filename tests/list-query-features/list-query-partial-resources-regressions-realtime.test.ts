@@ -960,7 +960,7 @@ describe('partial resources: realtime invalidations keep the scheduler throttle'
     expect(nameHook.result.current.data?.name).toBe('Renamed');
   });
 
-  test('invalidating multiple queries via invalidateQueryAndItems notifies store subscribers once', async () => {
+  test('invalidating multiple queries via invalidateQueryAndItems notifies store subscribers once', () => {
     const env = createListQueryStoreTestEnv(
       {
         users: [{ id: 1, name: 'User 1' }],
