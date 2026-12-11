@@ -1,6 +1,6 @@
 import { filterAndMap } from '@ls-stack/utils/arrayUtils';
 import { type __LEGIT_ANY__ } from '@ls-stack/utils/saferTyping';
-import type { Store } from 't-state';
+import { deepFreeze, type Store } from 't-state';
 import type {
   TSFDCollectionItem,
   TSFDCollectionState,
@@ -652,11 +652,14 @@ export function setupCollectionPersistence<
       restoredItemKeys.add(itemKey);
       parsedItemBySnapshotKey.delete(itemKey);
     }
-    // A plain copy of the state: a draft of it also walks every restored item
-    // to freeze it, which costs more than the restore itself
+    // A plain copy of the state instead of a draft of it, which also copies it
+    // and then looks for changes in every item. The items are frozen like a
+    // store update freezes what it adds to the state: an item left unfrozen is
+    // frozen by the next update of the store, which then walks every restored
+    // item in a single task.
     const nextState = { ...storeRef.state };
     for (const [itemKey, item] of entries) {
-      nextState[itemKey] = item;
+      nextState[itemKey] = deepFreeze(item, undefined);
     }
     suppressedPersistedStateFlushes++;
     storeRef.setState(nextState);
@@ -869,7 +872,9 @@ export function setupCollectionPersistence<
       return storeRef.state[itemKey] !== null;
     }
 
-    toMaterialize.push([itemKey, validated]);
+    // Frozen here, with the chunk the item was read in, instead of with all
+    // the items of the restore when they are written to the store
+    toMaterialize.push([itemKey, deepFreeze(validated, undefined)]);
 
     return true;
   }

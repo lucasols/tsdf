@@ -1,6 +1,6 @@
 import { filterAndMap } from '@ls-stack/utils/arrayUtils';
 import { type __LEGIT_ANY__ } from '@ls-stack/utils/saferTyping';
-import type { Store } from 't-state';
+import { deepFreeze, type Store } from 't-state';
 import type {
   ItemLoadedFields,
   TSDFItemQuery,
@@ -1623,6 +1623,21 @@ export function setupListQueryPersistence<
   }
 
   /**
+   * Freezes a restored item like a store update freezes what it adds to the
+   * state. An item left unfrozen is frozen by the next update of the store,
+   * which then walks every restored item in a single task.
+   */
+  function freezeRestoredItemState(itemState: {
+    item: ItemState;
+    itemQuery: TSDFItemQuery<ItemPayload>;
+    loadedFields: ItemLoadedFields | undefined;
+  }): void {
+    deepFreeze(itemState.item, undefined);
+    deepFreeze(itemState.itemQuery, undefined);
+    deepFreeze(itemState.loadedFields, undefined);
+  }
+
+  /**
    * Writes hydrated items to the store in a single update, so restoring a
    * large batch copies the item maps and notifies subscribers once instead of
    * once per item.
@@ -1639,8 +1654,8 @@ export function setupListQueryPersistence<
   ): void {
     if (!storeRef || entries.length === 0) return;
 
-    // Plain copies of the item maps: a draft of them also walks every restored
-    // item to freeze it, which costs more than the restore itself
+    // Plain copies of the item maps instead of a draft of the state, which
+    // also copies them and then looks for changes in every item
     const state = storeRef.state;
     const items = { ...state.items };
     const itemQueries = { ...state.itemQueries };
@@ -1649,6 +1664,7 @@ export function setupListQueryPersistence<
     for (const [itemKey, itemState] of entries) {
       storageRestoredItemKeys.add(itemKey);
       parsedItemBySnapshotKey.delete(itemKey);
+      freezeRestoredItemState(itemState);
       items[itemKey] = itemState.item;
       itemQueries[itemKey] = itemState.itemQuery;
       if (itemState.loadedFields !== undefined) {
@@ -2227,6 +2243,9 @@ export function setupListQueryPersistence<
       );
     }
 
+    // Frozen here, with the chunk the item was read in, instead of with all
+    // the items of the restore when they are written to the store
+    freezeRestoredItemState(itemState);
     toMaterialize.push([itemKey, itemState]);
 
     return true;

@@ -9,7 +9,8 @@
  * functions that ran inside them taken from a CPU profile.
  *
  * Usage: node benchmarks/idb-continuation/run.ts [--cpu 4] [--label name]
- *        [--json file] [--params "tables=4&pageSize=50"]
+ *        [--json file] [--params "tables=4&pageSize=50"] [--detail 6]
+ *        [--invoker TimerHandler:setTimeout]
  */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -65,7 +66,10 @@ const detailLimit = Number(getArg('detail', '0'));
 
 const configFile = fileURLToPath(new URL('./vite.config.ts', import.meta.url));
 
-const IDB_INVOKER = 'IDBTransaction.oncomplete';
+// The scripts to break down: the continuation of an IndexedDB transaction by
+// default, or e.g. `--invoker TimerHandler:setTimeout` to check that the work
+// was not just moved to another task
+const IDB_INVOKER = getArg('invoker', 'IDBTransaction.oncomplete');
 
 function getChunkOrigin(url: string): string {
   if (url === '') return 'native';
