@@ -1,6 +1,6 @@
 import { filterAndMap } from '@ls-stack/utils/arrayUtils';
 import { type __LEGIT_ANY__ } from '@ls-stack/utils/saferTyping';
-import { deepFreeze, type Store } from 't-state';
+import type { Store } from 't-state';
 import type {
   ItemLoadedFields,
   TSDFItemQuery,
@@ -56,6 +56,7 @@ import {
 import {
   createShouldIgnoreItemPredicate,
   createTimedKeySet,
+  deepFreezeRestoredValue,
   getSerializedStringSize,
   getSizesWhenAllFitByteBudget,
   keepEntriesWithinByteBudget,
@@ -1644,9 +1645,9 @@ export function setupListQueryPersistence<
     itemQuery: TSDFItemQuery<ItemPayload>;
     loadedFields: ItemLoadedFields | undefined;
   }): void {
-    deepFreeze(itemState.item, undefined);
-    deepFreeze(itemState.itemQuery, undefined);
-    deepFreeze(itemState.loadedFields, undefined);
+    deepFreezeRestoredValue(itemState.item);
+    deepFreezeRestoredValue(itemState.itemQuery);
+    deepFreezeRestoredValue(itemState.loadedFields);
   }
 
   /**

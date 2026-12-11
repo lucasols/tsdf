@@ -1,6 +1,6 @@
 import { filterAndMap } from '@ls-stack/utils/arrayUtils';
 import { type __LEGIT_ANY__ } from '@ls-stack/utils/saferTyping';
-import { deepFreeze, type Store } from 't-state';
+import type { Store } from 't-state';
 import type {
   TSFDCollectionItem,
   TSFDCollectionState,
@@ -45,6 +45,7 @@ import {
 import {
   createShouldIgnoreItemPredicate,
   createTimedKeySet,
+  deepFreezeRestoredValue,
   getSizesWhenAllFitByteBudget,
   keepEntriesWithinByteBudget,
   keepEntriesWithinByteBudgetDuringIdle,
@@ -671,7 +672,7 @@ export function setupCollectionPersistence<
     // item in a single task.
     const nextState = { ...storeRef.state };
     for (const [itemKey, item] of entries) {
-      nextState[itemKey] = deepFreeze(item, undefined);
+      nextState[itemKey] = deepFreezeRestoredValue(item);
     }
     suppressedPersistedStateFlushes++;
     storeRef.setState(nextState);
@@ -886,7 +887,7 @@ export function setupCollectionPersistence<
 
     // Frozen here, with the chunk the item was read in, instead of with all
     // the items of the restore when they are written to the store
-    toMaterialize.push([itemKey, deepFreeze(validated, undefined)]);
+    toMaterialize.push([itemKey, deepFreezeRestoredValue(validated)]);
 
     return true;
   }

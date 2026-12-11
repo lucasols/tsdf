@@ -75,6 +75,27 @@ export function getSerializedStringSize(value: string): number {
 }
 
 /**
+ * Freezes a restored value like a store update freezes what it adds to the
+ * state: its plain objects and arrays, down to what is already frozen. It
+ * calls no method of the value, which is app data and can have a field of any
+ * name (e.g. `hasOwnProperty`).
+ */
+export function deepFreezeRestoredValue<T>(value: T): T {
+  if (typeof value !== 'object' || value === null || Object.isFrozen(value)) {
+    return value;
+  }
+  if (!Array.isArray(value)) {
+    const prototype: unknown = Object.getPrototypeOf(value);
+    if (prototype !== Object.prototype && prototype !== null) return value;
+  }
+
+  Object.freeze(value);
+  const children: unknown[] = Object.values(value);
+  for (const child of children) deepFreezeRestoredValue(child);
+  return value;
+}
+
+/**
  * Detects browser storage quota errors thrown by `localStorage.setItem` and
  * IndexedDB writes, covering the standard `QuotaExceededError` name plus the
  * legacy Firefox name.
