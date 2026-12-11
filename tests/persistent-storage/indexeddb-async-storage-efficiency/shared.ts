@@ -315,6 +315,17 @@ export async function resolveAfterIndexedDbStorage<T>(
   return settledResult.value;
 }
 
+/**
+ * A hook asks for its storage reads in a microtask after it mounts (the reads
+ * of the hooks that mount together are sent as one). The test store has to see
+ * them before the fake timers advance, or the read only starts after the
+ * advance and the capture misses it.
+ */
+export async function letMountRequestItsStorageReads(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
+}
+
 export async function captureHookRemount<Result>(args: {
   isReady?: (result: Result) => boolean;
   mockAdapter: MockIndexedDbAdapter;
@@ -354,6 +365,7 @@ export async function captureHookRemount<Result>(args: {
     args.mockAdapter,
   );
   const firstHook = renderHook(args.render);
+  await letMountRequestItsStorageReads();
   await advanceTime(args.settleTimeMs ?? 250);
   if (args.settleStorageWithoutTimers) {
     await settleIndexedDbStorageWithoutTimers(args.mockAdapter);
@@ -377,6 +389,7 @@ export async function captureHookRemount<Result>(args: {
     args.mockAdapter,
   );
   const secondHook = renderHook(args.render);
+  await letMountRequestItsStorageReads();
   await advanceTime(args.settleTimeMs ?? 250);
   if (args.settleStorageWithoutTimers) {
     await settleIndexedDbStorageWithoutTimers(args.mockAdapter);
@@ -514,6 +527,7 @@ export const partialResourcesConfig: PartialResourcesConfig<Row> = {
 
 export function createListQueryEnv(options: {
   defaultQuerySize?: number;
+  ignoreItems?: string[];
   maxItemBytes?: number;
   maxQueryBytes?: number;
   maxItems?: number;
@@ -537,6 +551,7 @@ export function createListQueryEnv(options: {
     partialResources: options.partialResources,
     persistentStorage: {
       adapter: mockAdapter.adapter,
+      ignoreItems: options.ignoreItems,
       itemPayloadSchema: rc_string,
       maxItemBytes: options.maxItemBytes ?? options.maxItems,
       maxQueryBytes: options.maxQueryBytes ?? options.maxQueries,

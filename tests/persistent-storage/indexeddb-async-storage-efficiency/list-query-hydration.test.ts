@@ -961,15 +961,12 @@ describe('indexeddb async storage efficiency: list-query', () => {
       - ['Cached user']
       - ['Cached project']
     `);
-    // The exact gap between the two hydrated queries can vary with queued task
-    // draining, but the first mount must still hydrate both query rows and both
-    // item rows before the remount goes fully hot.
+    // The first mount hydrates both query rows with one read, and the item rows
+    // of both queries with another, before the remount goes fully hot.
     expect(stripTimelineDurations(firstMountOperations)).toMatchInlineSnapshot(`
       ""
-      | 📖 entries.getMany scope=["sess1","lq-multi-query-remount-flow","listQuery.query"] keys=["{tableId:\\"users\\"}"] -> ["{tableId:\\"users\\"}"]
-      | 📖 entries.getMany scope=["sess1","lq-multi-query-remount-flow","listQuery.item"] keys=["\\"users||1"] -> ["\\"users||1"]
-      | 📖 entries.getMany scope=["sess1","lq-multi-query-remount-flow","listQuery.query"] keys=["{tableId:\\"projects\\"}"] -> ["{tableId:\\"projects\\"}"]
-      | 📖 entries.getMany scope=["sess1","lq-multi-query-remount-flow","listQuery.item"] keys=["\\"projects||1"] -> ["\\"projects||1"]
+      | 📖 entries.getMany scope=["sess1","lq-multi-query-remount-flow","listQuery.query"] keys=["{tableId:\\"users\\"}", "{tableId:\\"projects\\"}"] -> ["{tableId:\\"projects\\"}", "{tableId:\\"users\\"}"]
+      | 📖 entries.getMany scope=["sess1","lq-multi-query-remount-flow","listQuery.item"] keys=["\\"users||1", "\\"projects||1"] -> ["\\"projects||1", "\\"users||1"]
       ""
     `);
     expect(remountOperations).toMatchInlineSnapshot(`"empty"`);
@@ -1259,6 +1256,7 @@ describe('indexeddb async storage efficiency: list-query', () => {
     });
 
     const renders = createLoggerStore();
+    mockAdapter.clearInstrumentation();
     renderHook(() => {
       const { status, items } = env.apiStore.useListQuery(usersQuery);
       renders.add({ status, items: items.length });
@@ -1267,7 +1265,16 @@ describe('indexeddb async storage efficiency: list-query', () => {
     await settleIndexedDbStorage();
     unsubscribe();
 
-    // One update restores all the items, and one more the query that lists them
+    // The items are read 100 at a time, each read in its own task: reading
+    // and validating a large list in one go blocks the main thread for too
+    // long. The first read is the one of the query itself.
+    expect(
+      mockAdapter.operations.flatMap((operation) =>
+        operation.type === 'readManagedEntries' ? [operation.keys.length] : [],
+      ),
+    ).toMatchInlineSnapshot(`[1, 100, 100]`);
+    // One update restores all the items, whatever the number of reads, and
+    // one more the query that lists them
     expect(storeUpdates.changesSnapshot).toMatchInlineSnapshot(`
       "
       -> items: 200 ⋅ query: -
@@ -1285,11 +1292,84 @@ describe('indexeddb async storage efficiency: list-query', () => {
     expect(env.timelineString).toMatchInlineSnapshot(`
       "
       time    |
-      12.621s | 🔴 >list-fetch-started
-      13.421s | 🔴 <list-fetch-finished (value: {"count":200})
+      12.622s | 🔴 >list-fetch-started
+      13.422s | 🔴 <list-fetch-finished (value: {"count":200})
       "
     `);
   });
+  test('blocks of a page that mount together restore their cached lists with one read of each kind and one store update', async () => {
+    const storeName = 'lq-page-blocks-hydration';
+    const sessionKey = 'sess1';
+    const tableIds = ['users', 'projects', 'tasks'];
+    const mockAdapter = createIndexedDbPersistentStorageTestStore();
+    const listQueryScope = mockAdapter.scope(storeName, sessionKey);
+
+    // A previous visit persisted the list of each block of the page
+    for (const tableId of tableIds) {
+      for (const id of range(1, 3)) {
+        listQueryScope.listQuery.seedItem(tableId, id, {
+          id,
+          name: `${tableId} ${id}`,
+        });
+      }
+      listQueryScope.listQuery.seedQuery(
+        { tableId },
+        range(1, 3).map((id) => storeItemKey(tableId, id)),
+      );
+    }
+
+    const env = createListQueryEnv({ storeName, sessionKey });
+    await settleStartupBackgroundScan(mockAdapter);
+
+    const storeUpdates = createLoggerStore();
+    const unsubscribe = env.store.subscribe(({ current }) => {
+      storeUpdates.add({
+        items: Object.keys(current.items).length,
+        queries: Object.keys(current.queries).length,
+      });
+    });
+
+    // Each block uses its own hook, like the tables and charts of a page
+    mockAdapter.clearInstrumentation();
+    const blocks = renderHook(() =>
+      tableIds.map((tableId) =>
+        env.apiStore.useListQuery({ tableId }, { disableRefetchOnMount: true }),
+      ),
+    );
+    await settleIndexedDbStorage();
+    unsubscribe();
+
+    expect(
+      blocks.result.current.map((block) =>
+        block.items.map((item) => item.name),
+      ),
+    ).toMatchInlineSnapshot(`
+      - ['users 1', 'users 2', 'users 3']
+      - ['projects 1', 'projects 2', 'projects 3']
+      - ['tasks 1', 'tasks 2', 'tasks 3']
+    `);
+    // One read brings the three lists and another the items of all of them:
+    // a read per block ends in a main thread task per block, each one
+    // followed by its own store update and render
+    expect(
+      mockAdapter.operations.flatMap((operation) =>
+        operation.type === 'readManagedEntries'
+          ? [`${operation.scope.kind}: ${operation.keys.length} keys`]
+          : [],
+      ),
+    ).toMatchInlineSnapshot(
+      `['listQuery.query: 3 keys', 'listQuery.item: 9 keys']`,
+    );
+    // The items of the three blocks reach the store in one update, and their
+    // lists in another
+    expect(storeUpdates.changesSnapshot).toMatchInlineSnapshot(`
+      "
+      -> items: 9 ⋅ queries: 0
+      -> items: 9 ⋅ queries: 3
+      "
+    `);
+  });
+
   test('saving after restoring a large cached query does not parse the restored items again, and later saves do not list the stored entries', async () => {
     const storeName = 'lq-large-query-saves';
     const sessionKey = 'sess1';
@@ -1332,11 +1412,12 @@ describe('indexeddb async storage efficiency: list-query', () => {
         result.value.includes('"name":"User '),
     );
     jsonStringify.mockRestore();
-    // Each user is serialized twice: once by the restore, for the snapshot a
-    // save compares against, and once by the first save, which runs here too,
-    // to compare it. Their sizes come with the stored entries: estimating
-    // them used to serialize every user a third time.
-    expect(restoreUserSerializations.length).toBe(userIds.length * 2);
+    // Each user is serialized once, by the restore, for the snapshot a save
+    // compares against. The first save, which runs here too, takes a restored
+    // user as saved instead of serializing it again to compare it, and their
+    // sizes come with the stored entries instead of being estimated from one
+    // more serialization.
+    expect(restoreUserSerializations.length).toBe(userIds.length);
     await advanceTime(1100);
     await settleIndexedDbStorage();
     const userDataParses = jsonParse.mock.calls.filter(([text]) =>
@@ -1351,6 +1432,7 @@ describe('indexeddb async storage efficiency: list-query', () => {
     // reads every one of them
     const saveCapture =
       startIndexedDbPersistentStorageOperationCapture(mockAdapter);
+    const saveStringify = vi.spyOn(JSON, 'stringify');
     act(() => {
       env.apiStore.updateItemState(rawItemPayload('users', 1), (draft) => {
         draft.name = 'Edited user';
@@ -1358,6 +1440,20 @@ describe('indexeddb async storage efficiency: list-query', () => {
     });
     await advanceTime(1100);
     await settleIndexedDbStorage();
+    const savedUserSerializations = saveStringify.mock.results.flatMap(
+      (result) =>
+        typeof result.value === 'string' && result.value.includes('"name":"')
+          ? [result.value]
+          : [],
+    );
+    saveStringify.mockRestore();
+
+    // The save serializes the edited user alone, once: the other 199 did not
+    // change since they were restored, so they are not serialized to find
+    // that out
+    expect(savedUserSerializations).toMatchInlineSnapshot(
+      `['{"id":1,"name":"Edited user"}']`,
+    );
 
     expect(stripTimelineDurations(saveCapture.finish().timelineString))
       .toMatchInlineSnapshot(`

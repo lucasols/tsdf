@@ -83,6 +83,8 @@ import { validatePayloadWithSchema } from './validatePayloadWithSchema';
 
 const SAVE_DEBOUNCE_MS = 1000;
 const MAINTENANCE_SCAN_CHUNK_SIZE = 25;
+/** How many items a restore reads from async storage at a time */
+const ITEM_RESTORE_CHUNK_SIZE = 100;
 
 type CollectionPersistenceOfflineOperations<
   ItemState extends ValidStoreState,
@@ -283,13 +285,16 @@ export function setupCollectionPersistence<
     protectedKeysSnapshotSet?: Set<string> | null;
     value: PersistedCollectionItemData<unknown>;
     currentCustomMetadata?: Record<string, unknown>;
+    /** The JSON of `value.data`, when the caller already has it */
+    serializedData?: string;
   }): number {
     const asyncNamespaceScope = getAsyncNamespaceScope();
     if (asyncNamespaceScope === null) {
       return JSON.stringify(args.value).length;
     }
 
-    const serializedValue = serializeJsonForStorage(args.value.data);
+    const serializedData =
+      args.serializedData ?? JSON.stringify(args.value.data);
     const customMetadata = mergeManagedAsyncStorageCustomMetadata(
       args.currentCustomMetadata,
       { p: args.value.payload },
@@ -299,7 +304,7 @@ export function setupCollectionPersistence<
     );
 
     return estimateManagedAsyncStorageEntrySizeBytes(
-      serializedValue.rawValue,
+      serializedData,
       args.lastAccessAt,
       version ?? 1,
       customMetadata,
@@ -313,7 +318,23 @@ export function setupCollectionPersistence<
   let generation = 0;
   let suppressedPersistedStateFlushes = 0;
   const pendingPreloads = new Map<string, Promise<boolean>>();
+  // The async storage preloads asked for in the current tick, read together
+  let preloadBatch: {
+    itemKeys: string[];
+    promise: Promise<Map<string, boolean>>;
+  } | null = null;
   const persistedSnapshotByKey = new Map<string, string>();
+  // What each item of the state was last serialized as: a save only
+  // serializes the items that changed since then, instead of all of them
+  const serializedStateItemByKey = new Map<
+    string,
+    {
+      data: ItemState;
+      payload: ItemPayload;
+      snapshot: string;
+      value: PersistedCollectionItemData<ItemState | StorageState>;
+    }
+  >();
   // The item parsed from each kept snapshot, until the item is restored into
   // the state: a restore reads it once for the persisted fallback shown on the
   // first render and again when it restores the item, and each read would
@@ -535,6 +556,48 @@ export function setupCollectionPersistence<
     return totalBytes;
   }
 
+  /**
+   * The value an item of the state is saved as, and its snapshot. The item is
+   * only serialized when it changed since it was last serialized: `dataJson`
+   * (the JSON of the data alone) is set in that case.
+   */
+  function serializeStateItem(
+    itemKey: string,
+    data: ItemState,
+    payload: ItemPayload,
+  ): {
+    dataJson?: string;
+    snapshot: string;
+    value: PersistedCollectionItemData<ItemState | StorageState>;
+  } | null {
+    const cached = serializedStateItemByKey.get(itemKey);
+    if (
+      cached !== undefined &&
+      cached.data === data &&
+      cached.payload === payload
+    ) {
+      return cached;
+    }
+
+    const converted = convertStoreDataForPersistence(data, dataSchema);
+    if (!converted.ok) {
+      config.onPersistentStorageError?.(converted.error);
+      return null;
+    }
+
+    const value = { data: converted.value, payload };
+    const dataJson = JSON.stringify(converted.value);
+    // Same as `JSON.stringify(value)`, without serializing the data again
+    let snapshot = `{"data":${dataJson},"payload":${JSON.stringify(payload)}}`;
+    // An unchanged item keeps the snapshot it is stored with, so the same
+    // content is not kept twice in memory
+    const storedSnapshot = persistedSnapshotByKey.get(itemKey);
+    if (storedSnapshot === snapshot) snapshot = storedSnapshot;
+
+    serializedStateItemByKey.set(itemKey, { data, payload, snapshot, value });
+    return { dataJson, snapshot, value };
+  }
+
   function rememberHydratedItem(
     itemKey: string,
     persisted: PersistedCollectionItemData<unknown>,
@@ -589,12 +652,14 @@ export function setupCollectionPersistence<
       restoredItemKeys.add(itemKey);
       parsedItemBySnapshotKey.delete(itemKey);
     }
+    // A plain copy of the state: a draft of it also walks every restored item
+    // to freeze it, which costs more than the restore itself
+    const nextState = { ...storeRef.state };
+    for (const [itemKey, item] of entries) {
+      nextState[itemKey] = item;
+    }
     suppressedPersistedStateFlushes++;
-    storeRef.produceState((draft) => {
-      for (const [itemKey, item] of entries) {
-        draft[itemKey] = item;
-      }
-    });
+    storeRef.setState(nextState);
   }
 
   function parseHydratedItemSnapshot(
@@ -784,6 +849,21 @@ export function setupCollectionPersistence<
     }
 
     rememberHydratedItem(itemKey, cached, storedSizeBytes);
+    // A restored item is stored as what it was restored from: the next save
+    // doesn't have to serialize every restored item to find that out
+    const storedSnapshot = persistedSnapshotByKey.get(itemKey);
+    if (
+      dataSchema.mode === 'direct' &&
+      storedSnapshot !== undefined &&
+      validated.data !== null
+    ) {
+      serializedStateItemByKey.set(itemKey, {
+        data: validated.data,
+        payload: validated.payload,
+        snapshot: storedSnapshot,
+        value: { data: validated.data, payload: validated.payload },
+      });
+    }
 
     if (storeRef.state[itemKey] !== undefined) {
       return storeRef.state[itemKey] !== null;
@@ -826,41 +906,95 @@ export function setupCollectionPersistence<
     return results;
   }
 
-  async function preloadItem(itemKey: string): Promise<boolean> {
-    if (!storeRef) return false;
-    const existingItem = storeRef.state[itemKey];
-    if (existingItem !== undefined) {
-      return existingItem !== null;
+  /**
+   * Reads items from async storage and restores the valid ones in a single
+   * store update. Resolves with whether each one is available.
+   *
+   * A large restore is read in chunks, each one in its own task: reading and
+   * validating thousands of items in one go blocks the main thread for
+   * hundreds of milliseconds, while the user is trying to use the page.
+   */
+  async function restorePersistedItems(
+    itemKeys: string[],
+    currentGeneration: number,
+  ): Promise<Map<string, boolean>> {
+    const resolved = new Map<string, boolean>();
+    let toMaterialize: Parameters<typeof materializeHydratedItems>[0] = [];
+    const isChunked = itemKeys.length > ITEM_RESTORE_CHUNK_SIZE;
+
+    for (
+      let start = 0;
+      start < itemKeys.length;
+      start += ITEM_RESTORE_CHUNK_SIZE
+    ) {
+      const chunkKeys = isChunked
+        ? itemKeys.slice(start, start + ITEM_RESTORE_CHUNK_SIZE)
+        : itemKeys;
+      const cachedEntries = await namespace.loadManyWithSizes(chunkKeys, {
+        touch: 'coarse',
+      });
+      // Nothing of a restore that a reset interrupted is available
+      if (currentGeneration !== generation || !storeRef) return new Map();
+
+      for (const [index, itemKey] of chunkKeys.entries()) {
+        const cachedEntry = cachedEntries[index] ?? null;
+        resolved.set(
+          itemKey,
+          resolveAsyncPreloadedItem(
+            itemKey,
+            cachedEntry?.data ?? null,
+            currentGeneration,
+            toMaterialize,
+            cachedEntry?.sizeBytes,
+          ),
+        );
+      }
     }
 
-    if (localStorageAdapter !== null) {
-      return preloadLocalStorageItems([itemKey])[0] ?? false;
+    if (isChunked) {
+      // The state may have got some of the items (e.g. from a fetch) while
+      // the other chunks were read: it has the newer data
+      const state = storeRef?.state;
+      toMaterialize = toMaterialize.filter(
+        ([itemKey]) => state?.[itemKey] === undefined,
+      );
     }
+    materializeHydratedItems(toMaterialize);
+    return resolved;
+  }
 
+  /**
+   * Restores an item from async storage. The items asked for in the same tick
+   * (e.g. by the hooks of a page that mount together) are read in one storage
+   * read and restored in one store update, instead of one of each per caller:
+   * every update copies the state and runs the selectors of all hooks.
+   */
+  function preloadAsyncItem(itemKey: string): Promise<boolean> {
     const existingPromise = pendingPreloads.get(itemKey);
     if (existingPromise) return existingPromise;
 
     const currentGeneration = generation;
-    const promise = namespace
-      .load(itemKey, { touch: 'coarse' })
-      .then((cached) => {
-        const toMaterialize: Parameters<typeof materializeHydratedItems>[0] =
-          [];
-        const result = resolveAsyncPreloadedItem(
-          itemKey,
-          cached,
-          currentGeneration,
-          toMaterialize,
-        );
-        materializeHydratedItems(toMaterialize);
-        return result;
-      })
+    let batch = preloadBatch;
+    if (batch === null) {
+      const batchKeys: string[] = [];
+      batch = {
+        itemKeys: batchKeys,
+        promise: Promise.resolve().then(() => {
+          if (preloadBatch?.itemKeys === batchKeys) preloadBatch = null;
+          return restorePersistedItems(batchKeys, currentGeneration);
+        }),
+      };
+      preloadBatch = batch;
+    }
+    batch.itemKeys.push(itemKey);
+
+    const promise = batch.promise
+      .then((resolved) => resolved.get(itemKey) ?? false)
       .finally(() => {
         if (currentGeneration === generation) {
           pendingPreloads.delete(itemKey);
         }
       });
-
     pendingPreloads.set(itemKey, promise);
     return promise;
   }
@@ -869,71 +1003,18 @@ export function setupCollectionPersistence<
     if (localStorageAdapter !== null) {
       return preloadLocalStorageItems(itemKeys);
     }
-    if (itemKeys.length <= 1) {
-      return Promise.all(itemKeys.map((itemKey) => preloadItem(itemKey)));
-    }
-    if (!storeRef) return itemKeys.map(() => false);
-
-    const resultsByKey = new Map<string, Promise<boolean>>();
-    const batchKeys: string[] = [];
-
-    for (const itemKey of [...new Set(itemKeys)]) {
-      const existingItem = storeRef.state[itemKey];
-      if (existingItem !== undefined) {
-        resultsByKey.set(itemKey, Promise.resolve(existingItem !== null));
-        continue;
-      }
-      const existingPromise = pendingPreloads.get(itemKey);
-      if (existingPromise !== undefined) {
-        resultsByKey.set(itemKey, existingPromise);
-        continue;
-      }
-
-      batchKeys.push(itemKey);
-    }
-
-    if (batchKeys.length > 0) {
-      const currentGeneration = generation;
-      const batchPromise = namespace
-        .loadManyWithSizes(batchKeys, { touch: 'coarse' })
-        .then((cachedEntries) => {
-          const resolved = new Map<string, boolean>();
-          const toMaterialize: Parameters<typeof materializeHydratedItems>[0] =
-            [];
-          for (const [index, itemKey] of batchKeys.entries()) {
-            const cachedEntry = cachedEntries[index] ?? null;
-            resolved.set(
-              itemKey,
-              resolveAsyncPreloadedItem(
-                itemKey,
-                cachedEntry?.data ?? null,
-                currentGeneration,
-                toMaterialize,
-                cachedEntry?.sizeBytes,
-              ),
-            );
-          }
-          materializeHydratedItems(toMaterialize);
-          return resolved;
-        });
-
-      for (const itemKey of batchKeys) {
-        const itemPromise = batchPromise
-          .then((resolved) => resolved.get(itemKey) ?? false)
-          .finally(() => {
-            if (currentGeneration === generation) {
-              pendingPreloads.delete(itemKey);
-            }
-          });
-        pendingPreloads.set(itemKey, itemPromise);
-        resultsByKey.set(itemKey, itemPromise);
-      }
-    }
+    const store = storeRef;
+    if (!store) return itemKeys.map(() => false);
 
     return Promise.all(
-      itemKeys.map(
-        (itemKey) => resultsByKey.get(itemKey) ?? Promise.resolve(false),
-      ),
+      itemKeys.map((itemKey) => {
+        const existingItem = store.state[itemKey];
+        if (existingItem !== undefined) {
+          return Promise.resolve(existingItem !== null);
+        }
+
+        return preloadAsyncItem(itemKey);
+      }),
     );
   }
 
@@ -1308,6 +1389,8 @@ export function setupCollectionPersistence<
       const pendingUpserts = new Map<
         string,
         {
+          /** The JSON of the data, when this save serialized it */
+          dataJson?: string;
           snapshot: string;
           sizeBytes: number;
           value: PersistedCollectionItemData<ItemState | StorageState>;
@@ -1328,6 +1411,13 @@ export function setupCollectionPersistence<
         const hydratedItem = readHydratedItem(itemKey);
         if (hydratedItem === undefined) continue;
         stateEntries.push([itemKey, hydratedItem]);
+        knownStateKeys.add(itemKey);
+      }
+      // Items that left the state are no longer serialized by the saves
+      for (const itemKey of serializedStateItemByKey.keys()) {
+        if (!knownStateKeys.has(itemKey)) {
+          serializedStateItemByKey.delete(itemKey);
+        }
       }
       const knownPersistedBytes = getKnownPersistedBytes(knownPersistedKeys);
       const shouldTrackAsyncOverflow =
@@ -1374,14 +1464,11 @@ export function setupCollectionPersistence<
         }
 
         nextPersistedKeys.add(itemKey);
-        const converted = convertStoreDataForPersistence(item.data, dataSchema);
-        if (!converted.ok) {
-          config.onPersistentStorageError?.(converted.error);
-          continue;
-        }
+        const serialized = serializeStateItem(itemKey, item.data, item.payload);
+        if (serialized === null) continue;
 
-        const nextValue = { data: converted.value, payload: item.payload };
-        const nextSnapshot = JSON.stringify(nextValue);
+        const nextValue = serialized.value;
+        const nextSnapshot = serialized.snapshot;
 
         if (
           persistedSnapshotByKey.get(itemKey) === nextSnapshot &&
@@ -1391,12 +1478,14 @@ export function setupCollectionPersistence<
         }
 
         pendingUpserts.set(itemKey, {
+          dataJson: serialized.dataJson,
           snapshot: nextSnapshot,
           sizeBytes:
             localStorageAdapter === null
               ? estimateAsyncEntrySizeBytes({
                   itemKey,
                   lastAccessAt: Date.now(),
+                  serializedData: serialized.dataJson,
                   value: nextValue,
                 })
               : getLocalStorageEntrySizeBytes(nextValue),
@@ -1572,6 +1661,7 @@ export function setupCollectionPersistence<
         upserts: [...pendingUpserts.entries()].map(([key, entry]) => ({
           data: entry.value,
           key,
+          serializedValue: entry.dataJson,
         })),
       });
       if (nextOldestListedLastAccess !== null) {
@@ -1676,6 +1766,8 @@ export function setupCollectionPersistence<
     parsedItemBySnapshotKey.clear();
     generation++;
     pendingPreloads.clear();
+    preloadBatch = null;
+    serializedStateItemByKey.clear();
     hydratedPersistedKeys.clear();
     restoredItemKeys.clear();
     syncHydrationMissCache.clearAll();

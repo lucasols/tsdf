@@ -108,6 +108,8 @@ import { validatePayloadWithSchema } from './validatePayloadWithSchema';
 const DEFAULT_MAX_QUERY_SIZE = 100;
 const SAVE_DEBOUNCE_MS = 1000;
 const MAINTENANCE_SCAN_CHUNK_SIZE = 25;
+/** How many items a restore reads from async storage at a time */
+const ITEM_RESTORE_CHUNK_SIZE = 100;
 
 type ListQueryPersistenceOfflineOperations<
   ItemState extends ValidStoreState,
@@ -163,6 +165,20 @@ type ItemEntryNamespaceMetadata = EntryNamespaceMetadata & {
   f?: ItemLoadedFields;
   g?: unknown;
 };
+
+function areLoadedFieldsEqual(
+  left: ItemLoadedFields | undefined,
+  right: ItemLoadedFields | undefined,
+): boolean {
+  if (left === right) return true;
+  if (!Array.isArray(left) || !Array.isArray(right)) return false;
+  if (left.length !== right.length) return false;
+
+  for (let index = 0; index < left.length; index++) {
+    if (left[index] !== right[index]) return false;
+  }
+  return true;
+}
 
 function toItemState<
   ItemState extends ValidStoreState,
@@ -580,6 +596,8 @@ export function setupListQueryPersistence<
     lastAccessAt: number;
     nextCustomMetadata: ItemEntryNamespaceMetadata;
     protectedKeysSnapshotSet?: Set<string> | null;
+    /** The JSON of `value.data`, when the caller has it already */
+    serializedData?: string;
     value: PersistedListQueryItemData<unknown>;
   }): number {
     const asyncItemNamespaceScope = getAsyncItemNamespaceScope();
@@ -587,7 +605,8 @@ export function setupListQueryPersistence<
       return JSON.stringify(args.value).length;
     }
 
-    const serializedValue = serializeJsonForStorage(args.value.data);
+    const serializedData =
+      args.serializedData ?? JSON.stringify(args.value.data);
     const customMetadata = mergeManagedAsyncStorageCustomMetadata(
       args.currentCustomMetadata,
       args.nextCustomMetadata,
@@ -597,7 +616,7 @@ export function setupListQueryPersistence<
     );
 
     return estimateManagedAsyncStorageEntrySizeBytes(
-      serializedValue.rawValue,
+      serializedData,
       args.lastAccessAt,
       version ?? 1,
       customMetadata,
@@ -646,6 +665,15 @@ export function setupListQueryPersistence<
   let suppressedPersistedStateFlushes = 0;
   const pendingItemPreloads = new Map<string, Promise<boolean>>();
   const pendingQueryPreloads = new Map<string, Promise<boolean>>();
+  // The async storage preloads asked for in the current tick, read together
+  let itemPreloadBatch: {
+    itemKeys: string[];
+    promise: Promise<Map<string, boolean>>;
+  } | null = null;
+  let queryPreloadBatch: {
+    promise: Promise<Set<string>>;
+    queryKeys: string[];
+  } | null = null;
   const itemSnapshotByKey = new Map<string, string>();
   // The item parsed from each kept snapshot, until the item is restored into
   // the state: a restore reads it once for the persisted fallback shown on the
@@ -660,6 +688,19 @@ export function setupListQueryPersistence<
         loadedFields: ItemLoadedFields | undefined;
       };
       snapshot: string;
+    }
+  >();
+  // What each item of the state is saved as, kept while the item, its payload
+  // and its loaded fields don't change: a flush then serializes only the items
+  // that changed since the previous one, instead of every loaded item
+  const serializedStateItemByKey = new Map<
+    string,
+    {
+      item: ItemState;
+      loadedFields: ItemLoadedFields | undefined;
+      payload: ItemPayload;
+      snapshot: string;
+      value: PersistedListQueryItemData<ItemState | StorageState>;
     }
   >();
   const querySnapshotByKey = new Map<string, string>();
@@ -898,10 +939,8 @@ export function setupListQueryPersistence<
     data: PersistedListQueryData,
     idleContext?: IdleCleanupContext,
   ): Promise<void> {
-    if (localStorageAdapter === null) {
-      await queryNamespace.save(queryKey, data);
-      return;
-    }
+    // Async adapters save their queries in one commit, with the byte limits
+    if (localStorageAdapter === null) return;
 
     const sessionKey = config.getSessionKey();
     const storageKey = getLocalStorageQueryStorageKey(queryKey);
@@ -1000,10 +1039,7 @@ export function setupListQueryPersistence<
     queryKey: string,
     idleContext?: IdleCleanupContext,
   ): Promise<void> {
-    if (localStorageAdapter === null) {
-      await queryNamespace.remove(queryKey);
-      return;
-    }
+    if (localStorageAdapter === null) return;
 
     const storageKey = getLocalStorageQueryStorageKey(queryKey);
     if (storageKey === false) return;
@@ -1362,6 +1398,60 @@ export function setupListQueryPersistence<
     return totalBytes;
   }
 
+  /**
+   * The value an item of the state is saved as, and its snapshot. The item is
+   * only serialized when it changed since it was last serialized: `dataJson`
+   * (the JSON of the data alone) is set in that case.
+   */
+  function serializeStateItem(
+    itemKey: string,
+    item: ItemState,
+    payload: ItemPayload,
+    loadedFields: ItemLoadedFields | undefined,
+  ): {
+    dataJson?: string;
+    snapshot: string;
+    value: PersistedListQueryItemData<ItemState | StorageState>;
+  } | null {
+    const cached = serializedStateItemByKey.get(itemKey);
+    if (
+      cached !== undefined &&
+      cached.item === item &&
+      cached.payload === payload &&
+      areLoadedFieldsEqual(cached.loadedFields, loadedFields)
+    ) {
+      return cached;
+    }
+
+    const converted = convertStoreDataForPersistence(item, dataSchema);
+    if (!converted.ok) {
+      config.onPersistentStorageError?.(converted.error);
+      return null;
+    }
+
+    const value = { data: converted.value, payload, loadedFields };
+    const dataJson = JSON.stringify(converted.value);
+    // Same as `JSON.stringify(value)`, without serializing the data again
+    let snapshot = `{"data":${dataJson},"payload":${JSON.stringify(payload)}${
+      loadedFields !== undefined
+        ? `,"loadedFields":${JSON.stringify(loadedFields)}`
+        : ''
+    }}`;
+    // An unchanged item keeps the snapshot it is stored with, so the same
+    // content is not kept twice in memory
+    const storedSnapshot = itemSnapshotByKey.get(itemKey);
+    if (storedSnapshot === snapshot) snapshot = storedSnapshot;
+
+    serializedStateItemByKey.set(itemKey, {
+      item,
+      loadedFields,
+      payload,
+      snapshot,
+      value,
+    });
+    return { dataJson, snapshot, value };
+  }
+
   function rememberHydratedItem(
     itemKey: string,
     persisted: PersistedListQueryItemData<unknown>,
@@ -1549,20 +1639,27 @@ export function setupListQueryPersistence<
   ): void {
     if (!storeRef || entries.length === 0) return;
 
-    for (const [itemKey] of entries) {
+    // Plain copies of the item maps: a draft of them also walks every restored
+    // item to freeze it, which costs more than the restore itself
+    const state = storeRef.state;
+    const items = { ...state.items };
+    const itemQueries = { ...state.itemQueries };
+    let itemLoadedFields = state.itemLoadedFields;
+
+    for (const [itemKey, itemState] of entries) {
       storageRestoredItemKeys.add(itemKey);
       parsedItemBySnapshotKey.delete(itemKey);
+      items[itemKey] = itemState.item;
+      itemQueries[itemKey] = itemState.itemQuery;
+      if (itemState.loadedFields !== undefined) {
+        if (itemLoadedFields === state.itemLoadedFields) {
+          itemLoadedFields = { ...state.itemLoadedFields };
+        }
+        itemLoadedFields[itemKey] = itemState.loadedFields;
+      }
     }
     suppressedPersistedStateFlushes++;
-    storeRef.produceState((draft) => {
-      for (const [itemKey, itemState] of entries) {
-        draft.items[itemKey] = itemState.item;
-        draft.itemQueries[itemKey] = itemState.itemQuery;
-        if (itemState.loadedFields !== undefined) {
-          draft.itemLoadedFields[itemKey] = itemState.loadedFields;
-        }
-      }
-    });
+    storeRef.setState({ ...state, items, itemQueries, itemLoadedFields });
   }
 
   function materializeHydratedQueryState(
@@ -2102,6 +2199,26 @@ export function setupListQueryPersistence<
     }
 
     rememberHydratedItem(itemKey, cached, itemState, storedSizeBytes);
+    // A restored item is stored as what it was restored from: the next save
+    // doesn't have to serialize every restored item to find that out
+    const storedSnapshot = itemSnapshotByKey.get(itemKey);
+    if (
+      dataSchema.mode === 'direct' &&
+      storedSnapshot !== undefined &&
+      areLoadedFieldsEqual(itemState.loadedFields, cached.loadedFields)
+    ) {
+      serializedStateItemByKey.set(itemKey, {
+        item: itemState.item,
+        loadedFields: itemState.loadedFields,
+        payload: itemState.itemQuery.payload,
+        snapshot: storedSnapshot,
+        value: {
+          data: itemState.item,
+          payload: itemState.itemQuery.payload,
+          loadedFields: itemState.loadedFields,
+        },
+      });
+    }
 
     if (storeRef.state.itemQueries[itemKey] !== undefined) {
       return (
@@ -2153,47 +2270,95 @@ export function setupListQueryPersistence<
     return results;
   }
 
-  async function preloadItem(itemKey: string): Promise<boolean> {
-    if (!storeRef) return false;
-    const existingItemQuery = storeRef.state.itemQueries[itemKey];
-    const existingItem = storeRef.state.items[itemKey];
-    // `itemLoadedFields` is optional metadata (absent for items persisted
-    // without it, where `inferFields` governs), so state presence is judged by
-    // the item and its query alone.
-    if (existingItemQuery !== undefined && existingItem !== undefined) {
-      return existingItemQuery !== null;
-    }
-    if (existingItemQuery === null) return false;
+  /**
+   * Reads items from async storage and restores the valid ones in a single
+   * store update. Resolves with whether each one is available.
+   *
+   * A large restore is read in chunks, each one in its own task: reading and
+   * validating thousands of items in one go blocks the main thread for
+   * hundreds of milliseconds, while the user is trying to use the page.
+   */
+  async function restorePersistedItems(
+    itemKeys: string[],
+    currentGeneration: number,
+  ): Promise<Map<string, boolean>> {
+    const resolved = new Map<string, boolean>();
+    let toMaterialize: Parameters<typeof materializeHydratedItemStates>[0] = [];
+    const isChunked = itemKeys.length > ITEM_RESTORE_CHUNK_SIZE;
 
-    if (localStorageAdapter !== null) {
-      return preloadLocalStorageItems([itemKey])[0] ?? false;
+    for (
+      let start = 0;
+      start < itemKeys.length;
+      start += ITEM_RESTORE_CHUNK_SIZE
+    ) {
+      const chunkKeys = isChunked
+        ? itemKeys.slice(start, start + ITEM_RESTORE_CHUNK_SIZE)
+        : itemKeys;
+      const cachedEntries = await itemNamespace.loadManyWithSizes(chunkKeys, {
+        touch: 'coarse',
+      });
+      // Nothing of a restore that a reset interrupted is available
+      if (currentGeneration !== generation || !storeRef) return new Map();
+
+      for (const [index, itemKey] of chunkKeys.entries()) {
+        const cachedEntry = cachedEntries[index] ?? null;
+        resolved.set(
+          itemKey,
+          resolveAsyncPreloadedItem(
+            itemKey,
+            cachedEntry?.data ?? null,
+            currentGeneration,
+            toMaterialize,
+            cachedEntry?.sizeBytes,
+          ),
+        );
+      }
     }
 
+    if (isChunked) {
+      // The state may have got some of the items (e.g. from a fetch) while
+      // the other chunks were read: it has the newer data
+      const state = storeRef?.state;
+      toMaterialize = toMaterialize.filter(
+        ([itemKey]) => state?.itemQueries[itemKey] === undefined,
+      );
+    }
+    materializeHydratedItemStates(toMaterialize);
+    return resolved;
+  }
+
+  /**
+   * Restores an item from async storage. The items asked for in the same tick
+   * (e.g. by the hooks of a page that mount together) are read in one storage
+   * read and restored in one store update, instead of one of each per caller:
+   * every update copies the item maps and runs the selectors of all hooks.
+   */
+  function preloadAsyncItem(itemKey: string): Promise<boolean> {
     const existingPromise = pendingItemPreloads.get(itemKey);
     if (existingPromise) return existingPromise;
 
     const currentGeneration = generation;
-    const promise = itemNamespace
-      .load(itemKey, { touch: 'coarse' })
-      .then((cached) => {
-        const toMaterialize: Parameters<
-          typeof materializeHydratedItemStates
-        >[0] = [];
-        const result = resolveAsyncPreloadedItem(
-          itemKey,
-          cached,
-          currentGeneration,
-          toMaterialize,
-        );
-        materializeHydratedItemStates(toMaterialize);
-        return result;
-      })
+    let batch = itemPreloadBatch;
+    if (batch === null) {
+      const batchKeys: string[] = [];
+      batch = {
+        itemKeys: batchKeys,
+        promise: Promise.resolve().then(() => {
+          if (itemPreloadBatch?.itemKeys === batchKeys) itemPreloadBatch = null;
+          return restorePersistedItems(batchKeys, currentGeneration);
+        }),
+      };
+      itemPreloadBatch = batch;
+    }
+    batch.itemKeys.push(itemKey);
+
+    const promise = batch.promise
+      .then((resolved) => resolved.get(itemKey) ?? false)
       .finally(() => {
         if (currentGeneration === generation) {
           pendingItemPreloads.delete(itemKey);
         }
       });
-
     pendingItemPreloads.set(itemKey, promise);
     return promise;
   }
@@ -2202,79 +2367,99 @@ export function setupListQueryPersistence<
     if (localStorageAdapter !== null) {
       return preloadLocalStorageItems(itemKeys);
     }
-    if (itemKeys.length <= 1) {
-      return Promise.all(itemKeys.map((itemKey) => preloadItem(itemKey)));
-    }
-    if (!storeRef) return itemKeys.map(() => false);
-
-    const resultsByKey = new Map<string, Promise<boolean>>();
-    const batchKeys: string[] = [];
-
-    for (const itemKey of [...new Set(itemKeys)]) {
-      const existingItemQuery = storeRef.state.itemQueries[itemKey];
-      const existingItem = storeRef.state.items[itemKey];
-      if (existingItemQuery !== undefined && existingItem !== undefined) {
-        resultsByKey.set(itemKey, Promise.resolve(existingItemQuery !== null));
-        continue;
-      }
-      if (existingItemQuery === null) {
-        resultsByKey.set(itemKey, Promise.resolve(false));
-        continue;
-      }
-
-      const existingPromise = pendingItemPreloads.get(itemKey);
-      if (existingPromise !== undefined) {
-        resultsByKey.set(itemKey, existingPromise);
-        continue;
-      }
-
-      batchKeys.push(itemKey);
-    }
-
-    if (batchKeys.length > 0) {
-      const currentGeneration = generation;
-      const batchPromise = itemNamespace
-        .loadManyWithSizes(batchKeys, { touch: 'coarse' })
-        .then((cachedEntries) => {
-          const resolved = new Map<string, boolean>();
-          const toMaterialize: Parameters<
-            typeof materializeHydratedItemStates
-          >[0] = [];
-          for (const [index, itemKey] of batchKeys.entries()) {
-            const cachedEntry = cachedEntries[index] ?? null;
-            resolved.set(
-              itemKey,
-              resolveAsyncPreloadedItem(
-                itemKey,
-                cachedEntry?.data ?? null,
-                currentGeneration,
-                toMaterialize,
-                cachedEntry?.sizeBytes,
-              ),
-            );
-          }
-          materializeHydratedItemStates(toMaterialize);
-          return resolved;
-        });
-
-      for (const itemKey of batchKeys) {
-        const itemPromise = batchPromise
-          .then((resolved) => resolved.get(itemKey) ?? false)
-          .finally(() => {
-            if (currentGeneration === generation) {
-              pendingItemPreloads.delete(itemKey);
-            }
-          });
-        pendingItemPreloads.set(itemKey, itemPromise);
-        resultsByKey.set(itemKey, itemPromise);
-      }
-    }
+    const store = storeRef;
+    if (!store) return itemKeys.map(() => false);
 
     return Promise.all(
-      itemKeys.map(
-        (itemKey) => resultsByKey.get(itemKey) ?? Promise.resolve(false),
-      ),
+      itemKeys.map((itemKey) => {
+        const existingItemQuery = store.state.itemQueries[itemKey];
+        // `itemLoadedFields` is optional metadata (absent for items persisted
+        // without it, where `inferFields` governs), so state presence is
+        // judged by the item and its query alone.
+        if (
+          existingItemQuery !== undefined &&
+          store.state.items[itemKey] !== undefined
+        ) {
+          return Promise.resolve(existingItemQuery !== null);
+        }
+        if (existingItemQuery === null) return Promise.resolve(false);
+
+        return preloadAsyncItem(itemKey);
+      }),
     );
+  }
+
+  /**
+   * Reads queries from async storage and restores the valid ones with their
+   * items: one read for the queries, one for the items of all of them, and
+   * one store update for each. Resolves with the keys of the available ones.
+   */
+  async function restorePersistedQueries(
+    queryKeys: string[],
+    currentGeneration: number,
+  ): Promise<Set<string>> {
+    const availableQueryKeys = new Set<string>();
+    const cachedQueries = await queryNamespace.loadMany(queryKeys, {
+      touch: 'coarse',
+    });
+    if (currentGeneration !== generation || !storeRef) {
+      return availableQueryKeys;
+    }
+    const activeStore = storeRef;
+    const persistedQueries: Array<
+      [string, ParsedPersistedListQueryData<QueryPayload>]
+    > = [];
+    const itemKeys = new Set<string>();
+
+    for (const [index, queryKey] of queryKeys.entries()) {
+      const cached = cachedQueries[index];
+      if (!cached) continue;
+
+      const persistedQuery = parsePersistedListQueryData(
+        cached,
+        config.queryPayloadSchema,
+      );
+      if (!persistedQuery) {
+        void queryNamespace.remove(queryKey).catch(() => {});
+        continue;
+      }
+
+      rememberHydratedQuery(queryKey, cached);
+      persistedQueries.push([queryKey, persistedQuery]);
+      for (const itemKey of persistedQuery.items) itemKeys.add(itemKey);
+    }
+    if (persistedQueries.length === 0) return availableQueryKeys;
+
+    await preloadItems([...itemKeys]);
+    if (currentGeneration !== generation || activeStore !== storeRef) {
+      return availableQueryKeys;
+    }
+
+    const state = activeStore.state;
+    let queries = state.queries;
+    for (const [queryKey, persistedQuery] of persistedQueries) {
+      availableQueryKeys.add(queryKey);
+      if (state.queries[queryKey] !== undefined) continue;
+
+      const filteredItemKeys = persistedQuery.items.filter(
+        (itemKey) =>
+          state.items[itemKey] !== undefined &&
+          state.itemQueries[itemKey] !== undefined,
+      );
+      storageRestoredQueryKeys.add(queryKey);
+      if (queries === state.queries) queries = { ...state.queries };
+      queries[queryKey] = createRestoredQueryState(
+        queryKey,
+        persistedQuery,
+        filteredItemKeys,
+      );
+    }
+    if (queries !== state.queries) {
+      suppressedPersistedStateFlushes++;
+      activeStore.setState({ ...state, queries });
+    }
+
+    return availableQueryKeys;
   }
 
   async function preloadQuery(queryKey: string): Promise<boolean> {
@@ -2306,55 +2491,27 @@ export function setupListQueryPersistence<
     const existingPromise = pendingQueryPreloads.get(queryKey);
     if (existingPromise) return existingPromise;
 
+    // The queries asked for in the same tick (e.g. by the blocks of a page
+    // that mount or change their filters together) are restored together
     const currentGeneration = generation;
-    const promise = queryNamespace
-      .load(queryKey, { touch: 'coarse' })
-      .then(async (cached) => {
-        if (!cached || currentGeneration !== generation || !storeRef) {
-          return false;
-        }
-        const activeStore = storeRef;
-        const persistedQuery = parsePersistedListQueryData(
-          cached,
-          config.queryPayloadSchema,
-        );
-        if (!persistedQuery) {
-          void queryNamespace.remove(queryKey).catch(() => {});
-          return false;
-        }
+    let batch = queryPreloadBatch;
+    if (batch === null) {
+      const batchKeys: string[] = [];
+      batch = {
+        promise: Promise.resolve().then(() => {
+          if (queryPreloadBatch?.queryKeys === batchKeys) {
+            queryPreloadBatch = null;
+          }
+          return restorePersistedQueries(batchKeys, currentGeneration);
+        }),
+        queryKeys: batchKeys,
+      };
+      queryPreloadBatch = batch;
+    }
+    batch.queryKeys.push(queryKey);
 
-        rememberHydratedQuery(queryKey, cached);
-
-        await preloadItems(persistedQuery.items);
-        if (currentGeneration !== generation || activeStore !== storeRef) {
-          return false;
-        }
-        if (activeStore.state.queries[queryKey] !== undefined) {
-          return true;
-        }
-
-        const filteredItemKeys = persistedQuery.items.filter((itemKey) => {
-          return (
-            activeStore.state.items[itemKey] !== undefined &&
-            activeStore.state.itemQueries[itemKey] !== undefined
-          );
-        });
-        storageRestoredQueryKeys.add(queryKey);
-        suppressedPersistedStateFlushes++;
-        activeStore.setState({
-          ...activeStore.state,
-          queries: {
-            ...activeStore.state.queries,
-            [queryKey]: createRestoredQueryState(
-              queryKey,
-              persistedQuery,
-              filteredItemKeys,
-            ),
-          },
-        });
-
-        return true;
-      })
+    const promise = batch.promise
+      .then((availableQueryKeys) => availableQueryKeys.has(queryKey))
       .finally(() => {
         if (currentGeneration === generation) {
           pendingQueryPreloads.delete(queryKey);
@@ -3366,6 +3523,11 @@ export function setupListQueryPersistence<
       const hydratedItem = readHydratedItemOnce(itemKey);
       if (hydratedItem === undefined) continue;
       itemEntries.push([itemKey, hydratedItem.item]);
+      knownItemKeys.add(itemKey);
+    }
+    // Items that left the state are no longer serialized by the flushes
+    for (const itemKey of serializedStateItemByKey.keys()) {
+      if (!knownItemKeys.has(itemKey)) serializedStateItemByKey.delete(itemKey);
     }
     const knownPersistedItemBytes = getKnownPersistedItemBytes(
       knownPersistedItemKeys,
@@ -3414,12 +3576,17 @@ export function setupListQueryPersistence<
 
     if (localStorageAdapter !== null || hasIgnoreItemFilter) {
       const tasks: Promise<unknown>[] = [];
+      // The query changes of an async adapter, saved in one commit
+      const queryRemoves: string[] = [];
+      const queryUpserts: Array<{ data: PersistedListQueryData; key: string }> =
+        [];
       // Item changes go to storage in one commit: saving them one by one
       // reads and rewrites the whole items manifest once per item
       const itemRemoves: string[] = [];
       const itemUpserts: Array<{
         data: PersistedListQueryItemData<ItemState | StorageState>;
         key: string;
+        serializedValue: string | undefined;
       }> = [];
       const nextItemKeys = new Set<string>();
       const nextQueryKeys = new Set<string>();
@@ -3551,7 +3718,11 @@ export function setupListQueryPersistence<
           );
         }
         hydratedPersistedQueryKeys.add(queryKey);
-        tasks.push(saveLocalStorageQueryEntry(queryKey, nextValue));
+        if (localStorageAdapter === null) {
+          queryUpserts.push({ data: nextValue, key: queryKey });
+        } else {
+          tasks.push(saveLocalStorageQueryEntry(queryKey, nextValue));
+        }
       }
 
       for (const queryKey of previousKnownLocalQueryKeys) {
@@ -3560,7 +3731,11 @@ export function setupListQueryPersistence<
           continue;
         }
 
-        tasks.push(removeLocalStorageQueryEntry(queryKey));
+        if (localStorageAdapter === null) {
+          queryRemoves.push(queryKey);
+        } else {
+          tasks.push(removeLocalStorageQueryEntry(queryKey));
+        }
         forgetPersistedQuery(queryKey);
         removedQueryKeys.add(queryKey);
       }
@@ -3621,18 +3796,16 @@ export function setupListQueryPersistence<
         }
 
         nextItemKeys.add(itemKey);
-        const converted = convertStoreDataForPersistence(item, dataSchema);
-        if (!converted.ok) {
-          config.onPersistentStorageError?.(converted.error);
-          continue;
-        }
-
-        const nextValue = {
-          data: converted.value,
-          payload: itemQuery.payload,
+        const serialized = serializeStateItem(
+          itemKey,
+          item,
+          itemQuery.payload,
           loadedFields,
-        };
-        const nextSnapshot = JSON.stringify(nextValue);
+        );
+        if (serialized === null) continue;
+
+        const nextValue = serialized.value;
+        const nextSnapshot = serialized.snapshot;
 
         if (!previousKnownLocalItemKeys.has(itemKey)) {
           const evictedRecency = budgetEvictedItemRecency.get(itemKey);
@@ -3671,6 +3844,7 @@ export function setupListQueryPersistence<
                   ? { g: getItemDerivedGroup(item, itemQuery.payload) }
                   : {}),
               },
+              serializedData: serialized.dataJson,
               value: nextValue,
             }),
           );
@@ -3681,7 +3855,11 @@ export function setupListQueryPersistence<
           );
         }
         hydratedPersistedItemKeys.add(itemKey);
-        itemUpserts.push({ data: nextValue, key: itemKey });
+        itemUpserts.push({
+          data: nextValue,
+          key: itemKey,
+          serializedValue: serialized.dataJson,
+        });
       }
 
       for (const itemKey of previousKnownLocalItemKeys) {
@@ -3713,9 +3891,27 @@ export function setupListQueryPersistence<
         }
       }
 
+      // The byte limits are saved with the entries of an async adapter: the
+      // cleanup of the next app start runs before the stores are created, so
+      // without them it trims the entries down to the default limits
+      if (queryRemoves.length > 0 || queryUpserts.length > 0) {
+        tasks.push(
+          queryNamespace.commit({
+            removes: queryRemoves,
+            staticPolicy: persistedQueryStaticPolicy,
+            upserts: queryUpserts,
+          }),
+        );
+      }
       if (itemRemoves.length > 0 || itemUpserts.length > 0) {
         tasks.push(
-          itemNamespace.commit({ removes: itemRemoves, upserts: itemUpserts }),
+          itemNamespace.commit({
+            removes: itemRemoves,
+            ...(localStorageAdapter === null
+              ? { staticPolicy: persistedItemStaticPolicy }
+              : {}),
+            upserts: itemUpserts,
+          }),
         );
       }
 
@@ -4066,6 +4262,8 @@ export function setupListQueryPersistence<
     const finalItemDataByKey = new Map<
       string,
       {
+        /** The JSON of the data, set for the items serialized by this flush */
+        dataJson: string | undefined;
         metadata: ItemEntryNamespaceMetadata;
         snapshot: string;
         value: PersistedListQueryItemData<ItemState | StorageState>;
@@ -4115,18 +4313,16 @@ export function setupListQueryPersistence<
         continue;
       }
 
-      const converted = convertStoreDataForPersistence(item, dataSchema);
-      if (!converted.ok) {
-        config.onPersistentStorageError?.(converted.error);
-        continue;
-      }
-
-      const nextValue = {
-        data: converted.value,
-        payload: itemQuery.payload,
+      const serialized = serializeStateItem(
+        itemKey,
+        item,
+        itemQuery.payload,
         loadedFields,
-      };
+      );
+      if (serialized === null) continue;
+
       finalItemDataByKey.set(itemKey, {
+        dataJson: serialized.dataJson,
         metadata: {
           // Set even when undefined, so a save clears the stored value
           f: loadedFields,
@@ -4135,8 +4331,8 @@ export function setupListQueryPersistence<
             ? { g: getItemDerivedGroup(item, itemQuery.payload) }
             : {}),
         },
-        snapshot: JSON.stringify(nextValue),
-        value: nextValue,
+        snapshot: serialized.snapshot,
+        value: serialized.value,
       });
       finalPersistedItemKeys.add(itemKey);
     }
@@ -4169,6 +4365,7 @@ export function setupListQueryPersistence<
                   lastAccessAt: itemCommitTimestamp,
                   nextCustomMetadata: entry.metadata,
                   protectedKeysSnapshotSet: protectedRefs,
+                  serializedData: entry.dataJson,
                   value: entry.value,
                 })
               );
@@ -4257,6 +4454,7 @@ export function setupListQueryPersistence<
           lastAccessAt,
           nextCustomMetadata: entry.metadata,
           protectedKeysSnapshotSet: protectedRefs,
+          serializedData: entry.dataJson,
           value: entry.value,
         });
       finalItemSizeBytesByKey.set(itemKey, sizeBytes);
@@ -4331,6 +4529,7 @@ export function setupListQueryPersistence<
     const itemUpserts = new Map<
       string,
       {
+        dataJson: string | undefined;
         metadata: ItemEntryNamespaceMetadata;
         sizeBytes: number;
         snapshot: string;
@@ -4376,6 +4575,7 @@ export function setupListQueryPersistence<
       }
 
       itemUpserts.set(itemKey, {
+        dataJson: entry.dataJson,
         metadata: entry.metadata,
         sizeBytes:
           finalItemSizeBytesByKey.get(itemKey) ??
@@ -4383,6 +4583,7 @@ export function setupListQueryPersistence<
             itemKey,
             lastAccessAt: Date.now(),
             nextCustomMetadata: entry.metadata,
+            serializedData: entry.dataJson,
             value: entry.value,
           }),
         snapshot,
@@ -4417,6 +4618,7 @@ export function setupListQueryPersistence<
             data: entry.value,
             key,
             metadata: entry.metadata,
+            serializedValue: entry.dataJson,
           })),
         }),
       );
@@ -4500,6 +4702,8 @@ export function setupListQueryPersistence<
     generation++;
     pendingItemPreloads.clear();
     pendingQueryPreloads.clear();
+    itemPreloadBatch = null;
+    queryPreloadBatch = null;
     hydratedPersistedItemKeys.clear();
     hydratedPersistedQueryKeys.clear();
     storageRestoredItemKeys.clear();
@@ -4512,6 +4716,7 @@ export function setupListQueryPersistence<
     itemSizeBytesByKey.clear();
     querySizeBytesByKey.clear();
     parsedItemBySnapshotKey.clear();
+    serializedStateItemByKey.clear();
     suppressedPersistedStateFlushes = 0;
     clearSaveTimer();
     unsubscribe?.();

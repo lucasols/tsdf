@@ -29,7 +29,7 @@ import {
 import { getSessionProtectedKeysSnapshot } from './offline/sessionProtectionRegistry';
 import type { OfflineSessionConfig } from './offline/types';
 import { clearRegisteredOfflineUploadStorage } from './offlineUploadRegistry';
-import { serializeJsonForStorage } from './persistenceUtils';
+import { getSerializedStringSize } from './persistenceUtils';
 import {
   createIdleCleanupContext,
   INITIAL_MAINTENANCE_CLEANUP_DELAY_MS,
@@ -1095,7 +1095,17 @@ type PersistentStorageNamespaceCommitArgs<
   removes?: string[];
   staticPolicy?: AsyncStorageNamespaceStaticPolicy | null;
   touches?: Array<{ key: string; lastAccessAt?: number }>;
-  upserts?: Array<{ data: T; key: string; metadata?: TMetadata }>;
+  upserts?: Array<{
+    data: T;
+    key: string;
+    metadata?: TMetadata;
+    /**
+     * The JSON of the value an async adapter stores for `data` (what its codec
+     * serializes it to), when the caller has it already. `local-sync` ignores
+     * it.
+     */
+    serializedValue?: string;
+  }>;
 };
 
 type LocalStorageMaintenanceRemovalResult = {
@@ -1336,10 +1346,11 @@ export function createPersistentStorageNamespaceHandle<
                 ? effectiveAsyncValueCodec.serialize(upsert.data)
                 : // WORKAROUND: In the no-codec path, persistence stores opaque caller values as unknown and only erases the generic for transport through the adapter.
                   __LEGIT_CAST__<unknown, T>(upsert.data);
-              const serialized = serializeJsonForStorage(value);
+              const serializedValue =
+                upsert.serializedValue ?? JSON.stringify(value);
               return {
-                serializedValue: serialized.rawValue,
-                sizeBytes: serialized.sizeBytes,
+                serializedValue,
+                sizeBytes: getSerializedStringSize(serializedValue),
                 value,
               };
             })(),

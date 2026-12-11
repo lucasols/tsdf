@@ -2145,8 +2145,14 @@ class ManagedAsyncStorageAdapter implements AsyncStorageAdapter {
         this.#invalidateCachedPayloadValue(scope, key);
       }
 
-      for (const upsert of upserts) {
-        this.#setCachedPayloadValue(scope, upsert.key, { value: upsert.value });
+      // The payload cache only serves the reads of drivers that don't read
+      // the entries themselves, so the others skip cloning what they wrote
+      if (managedCapabilities.readManagedEntries === undefined) {
+        for (const upsert of upserts) {
+          this.#setCachedPayloadValue(scope, upsert.key, {
+            value: upsert.value,
+          });
+        }
       }
 
       this.#broadcastNamespaceInvalidation(scope, 'commit');
