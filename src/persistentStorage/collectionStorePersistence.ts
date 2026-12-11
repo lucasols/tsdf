@@ -216,6 +216,9 @@ export function setupCollectionPersistence<
         : null,
   };
   const asyncItemStorageValueCodec = {
+    // A save writes the JSON `serializeStateItem` made of this value
+    // (`serializedValue`) instead of serializing it again: a change here has
+    // to change what it serializes too
     serialize: (data: PersistedCollectionItemData<ItemState | StorageState>) =>
       data.data,
     deserialize: (value: unknown, metadata?: { p?: unknown }) =>
@@ -557,20 +560,27 @@ export function setupCollectionPersistence<
   }
 
   /**
-   * The value an item of the state is saved as, and its snapshot. The item is
+   * The value an item is saved as, and its snapshot. An item of the state is
    * only serialized when it changed since it was last serialized: `dataJson`
    * (the JSON of the data alone) is set in that case.
+   *
+   * An item that a save read back from storage (`isStateItem` false) is
+   * parsed again by every save, so what it is serialized as is not kept:
+   * that would only hold in memory what was evicted from it.
    */
   function serializeStateItem(
     itemKey: string,
     data: ItemState,
     payload: ItemPayload,
+    isStateItem: boolean,
   ): {
     dataJson?: string;
     snapshot: string;
     value: PersistedCollectionItemData<ItemState | StorageState>;
   } | null {
-    const cached = serializedStateItemByKey.get(itemKey);
+    const cached = isStateItem
+      ? serializedStateItemByKey.get(itemKey)
+      : undefined;
     if (
       cached !== undefined &&
       cached.data === data &&
@@ -594,7 +604,9 @@ export function setupCollectionPersistence<
     const storedSnapshot = persistedSnapshotByKey.get(itemKey);
     if (storedSnapshot === snapshot) snapshot = storedSnapshot;
 
-    serializedStateItemByKey.set(itemKey, { data, payload, snapshot, value });
+    if (isStateItem) {
+      serializedStateItemByKey.set(itemKey, { data, payload, snapshot, value });
+    }
     return { dataJson, snapshot, value };
   }
 
@@ -1416,11 +1428,12 @@ export function setupCollectionPersistence<
         const hydratedItem = readHydratedItem(itemKey);
         if (hydratedItem === undefined) continue;
         stateEntries.push([itemKey, hydratedItem]);
-        knownStateKeys.add(itemKey);
       }
-      // Items that left the state are no longer serialized by the saves
+      // Items that left the state (evicted from memory or deleted) are no
+      // longer serialized as state items by the saves. The ones of a restore
+      // in progress are about to enter it.
       for (const itemKey of serializedStateItemByKey.keys()) {
-        if (!knownStateKeys.has(itemKey)) {
+        if (state[itemKey] == null && !pendingPreloads.has(itemKey)) {
           serializedStateItemByKey.delete(itemKey);
         }
       }
@@ -1469,7 +1482,12 @@ export function setupCollectionPersistence<
         }
 
         nextPersistedKeys.add(itemKey);
-        const serialized = serializeStateItem(itemKey, item.data, item.payload);
+        const serialized = serializeStateItem(
+          itemKey,
+          item.data,
+          item.payload,
+          state[itemKey] === item,
+        );
         if (serialized === null) continue;
 
         const nextValue = serialized.value;

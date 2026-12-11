@@ -432,6 +432,9 @@ export function setupListQueryPersistence<
         : null,
   };
   const asyncItemStorageValueCodec = {
+    // A save writes the JSON `serializeStateItem` made of this value
+    // (`serializedValue`) instead of serializing it again: a change here has
+    // to change what it serializes too
     serialize: (data: PersistedListQueryItemData<ItemState | StorageState>) =>
       data.data,
     deserialize: (value: unknown, metadata?: ItemEntryNamespaceMetadata) =>
@@ -1399,21 +1402,28 @@ export function setupListQueryPersistence<
   }
 
   /**
-   * The value an item of the state is saved as, and its snapshot. The item is
+   * The value an item is saved as, and its snapshot. An item of the state is
    * only serialized when it changed since it was last serialized: `dataJson`
    * (the JSON of the data alone) is set in that case.
+   *
+   * An item that a save read back from storage (`isStateItem` false) is
+   * parsed again by every save, so what it is serialized as is not kept:
+   * that would only hold in memory what was evicted from it.
    */
   function serializeStateItem(
     itemKey: string,
     item: ItemState,
     payload: ItemPayload,
     loadedFields: ItemLoadedFields | undefined,
+    isStateItem: boolean,
   ): {
     dataJson?: string;
     snapshot: string;
     value: PersistedListQueryItemData<ItemState | StorageState>;
   } | null {
-    const cached = serializedStateItemByKey.get(itemKey);
+    const cached = isStateItem
+      ? serializedStateItemByKey.get(itemKey)
+      : undefined;
     if (
       cached !== undefined &&
       cached.item === item &&
@@ -1442,13 +1452,15 @@ export function setupListQueryPersistence<
     const storedSnapshot = itemSnapshotByKey.get(itemKey);
     if (storedSnapshot === snapshot) snapshot = storedSnapshot;
 
-    serializedStateItemByKey.set(itemKey, {
-      item,
-      loadedFields,
-      payload,
-      snapshot,
-      value,
-    });
+    if (isStateItem) {
+      serializedStateItemByKey.set(itemKey, {
+        item,
+        loadedFields,
+        payload,
+        snapshot,
+        value,
+      });
+    }
     return { dataJson, snapshot, value };
   }
 
@@ -3542,11 +3554,14 @@ export function setupListQueryPersistence<
       const hydratedItem = readHydratedItemOnce(itemKey);
       if (hydratedItem === undefined) continue;
       itemEntries.push([itemKey, hydratedItem.item]);
-      knownItemKeys.add(itemKey);
     }
-    // Items that left the state are no longer serialized by the flushes
+    // Items that left the state (evicted from memory or deleted) are no
+    // longer serialized as state items by the flushes. The ones of a restore
+    // in progress are about to enter it.
     for (const itemKey of serializedStateItemByKey.keys()) {
-      if (!knownItemKeys.has(itemKey)) serializedStateItemByKey.delete(itemKey);
+      if (state.items[itemKey] == null && !pendingItemPreloads.has(itemKey)) {
+        serializedStateItemByKey.delete(itemKey);
+      }
     }
     const knownPersistedItemBytes = getKnownPersistedItemBytes(
       knownPersistedItemKeys,
@@ -3820,6 +3835,7 @@ export function setupListQueryPersistence<
           item,
           itemQuery.payload,
           loadedFields,
+          hasItemInState && hasItemQueryInState,
         );
         if (serialized === null) continue;
 
@@ -4337,6 +4353,7 @@ export function setupListQueryPersistence<
         item,
         itemQuery.payload,
         loadedFields,
+        hasItemInState && hasItemQueryInState,
       );
       if (serialized === null) continue;
 

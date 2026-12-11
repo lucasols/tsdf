@@ -34,29 +34,39 @@ function delayedResponsePlugin(): Plugin {
  */
 export default defineConfig({
   root: benchmarkRoot,
-  esbuild: { jsx: 'automatic' },
+  oxc: { jsx: { runtime: 'automatic' } },
   plugins: [delayedResponsePlugin()],
   build: {
     minify: false,
     outDir: resolve(benchmarkRoot, 'dist'),
     emptyOutDir: true,
-    rollupOptions: {
+    rolldownOptions: {
       output: {
         chunkFileNames: '[name].js',
         entryFileNames: '[name].js',
-        manualChunks(id) {
-          if (/node_modules\/(react|react-dom|scheduler)\//.test(id)) {
-            return 'react';
-          }
-          if (id.includes('node_modules')) {
-            const packageName =
-              /node_modules\/((?:@[^/]+\/)?[^/]+)\/(?!.*node_modules\/)/.exec(
-                id,
-              )?.[1];
-            return `vendor-${(packageName ?? 'other').replaceAll(/[@/]/g, '_')}`;
-          }
-          if (id.startsWith(resolve(workspaceRoot, 'src'))) return 'tsdf';
-          return undefined;
+        // A chunk keeps the dependencies of its modules by default, which
+        // puts the dependencies of the library in the library's chunk
+        strictExecutionOrder: true,
+        codeSplitting: {
+          includeDependenciesRecursively: false,
+          groups: [
+            {
+              name(id) {
+                if (/node_modules\/(react|react-dom|scheduler)\//.test(id)) {
+                  return 'react';
+                }
+                if (id.includes('node_modules')) {
+                  const packageName =
+                    /node_modules\/((?:@[^/]+\/)?[^/]+)\/(?!.*node_modules\/)/.exec(
+                      id,
+                    )?.[1];
+                  return `vendor-${(packageName ?? 'other').replaceAll(/[@/]/g, '_')}`;
+                }
+                if (id.startsWith(resolve(workspaceRoot, 'src'))) return 'tsdf';
+                return null;
+              },
+            },
+          ],
         },
       },
     },
