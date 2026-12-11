@@ -1653,9 +1653,9 @@ describe('offline fetching scenarios', () => {
       └─
       ┌─
       ⋅ cachedQuery: success [Ada (cached)] error: null
-      ⋅ uncachedQuery: error [] error: offline
+      ⋅ uncachedQuery: loading [] error: null
       ⋅ cachedItem: success (Ada (cached)) error: null
-      ⋅ uncachedItem: loading (no data) error: null
+      ⋅ uncachedItem: error (no data) error: offline
       └─
       ┌─
       ⋅ cachedQuery: success [Ada (cached)] error: null

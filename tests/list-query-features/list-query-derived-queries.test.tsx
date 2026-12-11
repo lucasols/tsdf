@@ -1675,30 +1675,30 @@ test('offline derived query hydration with opfs preloads only the requested grou
     2ms  | 📂 dir-open ✅ tsdf/derived-queries-opfs-groups (session directory)
     3ms  | 📂 dir-open ✅ tsdf/derived-queries-opfs-groups/derived-queries-opfs-groups-store
          |    └ (store directory)
-    4ms  | 👁️ #1 file-open ✅ tsdf/derived-queries-opfs-groups/derived-queries-opfs-groups-store/lq._i.r.json
-         |    └ (queries index)
-    .    | 👁️ #2 file-open ✅ tsdf/derived-queries-opfs-groups/derived-queries-opfs-groups-store/li._i.r.json
+    4ms  | 👁️ #1 file-open ✅ tsdf/derived-queries-opfs-groups/derived-queries-opfs-groups-store/li._i.r.json
          |    └ (items index)
-    5ms  | 📖 #1 tsdf/derived-queries-opfs-groups/derived-queries-opfs-groups-store/lq._i.r.json
-         |    └ (queries index) | 0.31 kb
-    .    | 📖 #2 tsdf/derived-queries-opfs-groups/derived-queries-opfs-groups-store/li._i.r.json
+    .    | 👁️ #2 file-open ✅ tsdf/derived-queries-opfs-groups/derived-queries-opfs-groups-store/lq._i.r.json
+         |    └ (queries index)
+    5ms  | 📖 #1 tsdf/derived-queries-opfs-groups/derived-queries-opfs-groups-store/li._i.r.json
          |    └ (items index) | 0.85 kb
-    8ms  | 👁️ #3 file-open ✅ tsdf/derived-queries-opfs-groups/derived-queries-opfs-groups-store/lq.h~2902406637.p.json
-         |    └ (query data, <{tableId:"users"}>)
-    .    | 👁️ #4 file-open ✅ tsdf/derived-queries-opfs-groups/derived-queries-opfs-groups-store/li.h~228010772.p.json
+    .    | 📖 #2 tsdf/derived-queries-opfs-groups/derived-queries-opfs-groups-store/lq._i.r.json
+         |    └ (queries index) | 0.31 kb
+    8ms  | 👁️ #3 file-open ✅ tsdf/derived-queries-opfs-groups/derived-queries-opfs-groups-store/li.h~228010772.p.json
          |    └ (item data, <"users||1>)
-    .    | 👁️ #5 file-open ✅ tsdf/derived-queries-opfs-groups/derived-queries-opfs-groups-store/li.h~1937155452.p.json
+    .    | 👁️ #4 file-open ✅ tsdf/derived-queries-opfs-groups/derived-queries-opfs-groups-store/li.h~1937155452.p.json
          |    └ (item data, <"users||2>)
-    .    | 👁️ #6 file-open ✅ tsdf/derived-queries-opfs-groups/derived-queries-opfs-groups-store/li.h~3224064498.p.json
+    .    | 👁️ #5 file-open ✅ tsdf/derived-queries-opfs-groups/derived-queries-opfs-groups-store/li.h~3224064498.p.json
          |    └ (item data, <"users||3>)
-    9ms  | 📖 #3 tsdf/derived-queries-opfs-groups/derived-queries-opfs-groups-store/lq.h~2902406637.p.json
-         |    └ (query data, <{tableId:"users"}>) | 0.08 kb
-    .    | 📖 #4 tsdf/derived-queries-opfs-groups/derived-queries-opfs-groups-store/li.h~228010772.p.json
+    .    | 👁️ #6 file-open ✅ tsdf/derived-queries-opfs-groups/derived-queries-opfs-groups-store/lq.h~2902406637.p.json
+         |    └ (query data, <{tableId:"users"}>)
+    9ms  | 📖 #3 tsdf/derived-queries-opfs-groups/derived-queries-opfs-groups-store/li.h~228010772.p.json
          |    └ (item data, <"users||1>) | 0.06 kb
-    .    | 📖 #5 tsdf/derived-queries-opfs-groups/derived-queries-opfs-groups-store/li.h~1937155452.p.json
+    .    | 📖 #4 tsdf/derived-queries-opfs-groups/derived-queries-opfs-groups-store/li.h~1937155452.p.json
          |    └ (item data, <"users||2>) | 0.06 kb
-    .    | 📖 #6 tsdf/derived-queries-opfs-groups/derived-queries-opfs-groups-store/li.h~3224064498.p.json
+    .    | 📖 #5 tsdf/derived-queries-opfs-groups/derived-queries-opfs-groups-store/li.h~3224064498.p.json
          |    └ (item data, <"users||3>) | 0.06 kb
+    .    | 📖 #6 tsdf/derived-queries-opfs-groups/derived-queries-opfs-groups-store/lq.h~2902406637.p.json
+         |    └ (query data, <{tableId:"users"}>) | 0.08 kb
     12ms | end
     "
   `);

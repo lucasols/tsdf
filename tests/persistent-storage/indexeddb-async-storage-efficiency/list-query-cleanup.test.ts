@@ -359,6 +359,58 @@ describe('indexeddb async storage efficiency: list-query', () => {
     `);
   });
 
+  test('a store with ignoreItems saves its custom byte limits with its entries', async () => {
+    const storeName = 'lq-ignore-items-policy';
+    const sessionKey = 'sess1';
+    const mockAdapter = createIndexedDbPersistentStorageTestStore();
+
+    // The store raises the limits and ignores an item
+    const env = createListQueryEnv({
+      ignoreItems: ['users||3'],
+      maxItemBytes: 500_000,
+      maxQueryBytes: 300_000,
+      serverData: {
+        users: [
+          { id: 1, name: 'Alice' },
+          { id: 2, name: 'Bob' },
+          { id: 3, name: 'Ignored' },
+        ],
+      },
+      sessionKey,
+      storeName,
+    });
+    await settleStartupBackgroundScan(mockAdapter);
+
+    env.scheduleFetch('highPriority', { tableId: 'users' });
+    await flushInvalidationPersistence();
+
+    // The cleanup of the next app start runs before the stores are created,
+    // so it only knows the saved limits: without them it trims the entries
+    // down to the default limits
+    expect(
+      await readListQueryNamespacePolicyRow({
+        kind: 'listQuery.item',
+        mockAdapter,
+        sessionKey,
+        storeName,
+      }),
+    ).toMatchInlineSnapshot(`
+      p: { b: 500000 }
+      s: 'sess1'
+    `);
+    expect(
+      await readListQueryNamespacePolicyRow({
+        kind: 'listQuery.query',
+        mockAdapter,
+        sessionKey,
+        storeName,
+      }),
+    ).toMatchInlineSnapshot(`
+      p: { b: 300000 }
+      s: 'sess1'
+    `);
+  });
+
   test('when maxQueries limit is reached the flush trims queries inline', async () => {
     const firstQuery = { tableId: 'first' };
     const secondQuery = { tableId: 'second' };

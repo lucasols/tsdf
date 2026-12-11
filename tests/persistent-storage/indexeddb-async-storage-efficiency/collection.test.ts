@@ -22,6 +22,7 @@ import {
   settleIndexedDbStorage,
   settleIndexedDbStorageCapture,
   settleIndexedDbStorageWithoutTimers,
+  letMountRequestItsStorageReads,
   settleStartupBackgroundScan,
   setupAsyncStorageEfficiencyTestSuite,
   sumPersistedEntryBytes,
@@ -1331,6 +1332,7 @@ describe('indexeddb async storage efficiency: collection', () => {
         returnRefetchingStatus: true,
       }),
     );
+    await letMountRequestItsStorageReads();
     // Advance only through IndexedDB read latency. A broader persistence flush
     // would also capture the later startup revalidation maintenance.
     await advanceTime(20);
@@ -1346,6 +1348,7 @@ describe('indexeddb async storage efficiency: collection', () => {
         returnRefetchingStatus: true,
       }),
     );
+    await letMountRequestItsStorageReads();
     // The remount should reuse the already hydrated item from memory, so the
     // same narrow settle should capture no IndexedDB operations.
     await advanceTime(20);
@@ -1388,6 +1391,7 @@ describe('indexeddb async storage efficiency: collection', () => {
         returnRefetchingStatus: true,
       }),
     );
+    await letMountRequestItsStorageReads();
     // This item is old enough to need a recency touch, but the test still stops
     // before the later stale-while-revalidate persistence window.
     await advanceTime(250);
@@ -1443,6 +1447,7 @@ describe('indexeddb async storage efficiency: collection', () => {
         returnRefetchingStatus: true,
       }),
     );
+    await letMountRequestItsStorageReads();
     await advanceTime(4300);
     await settleIndexedDbStorage();
     await waitForIndexedDbCondition(() => {
@@ -1519,6 +1524,7 @@ describe('indexeddb async storage efficiency: collection', () => {
         returnRefetchingStatus: true,
       }),
     );
+    await letMountRequestItsStorageReads();
     // Let the batched IndexedDB read finish without running the delayed
     // background revalidation save.
     await advanceTime(20);
@@ -1534,6 +1540,7 @@ describe('indexeddb async storage efficiency: collection', () => {
         returnRefetchingStatus: true,
       }),
     );
+    await letMountRequestItsStorageReads();
     // The second mount should be memory-only after the first mount hydrated both
     // items.
     await advanceTime(20);
@@ -1657,6 +1664,7 @@ describe('indexeddb async storage efficiency: collection', () => {
         returnRefetchingStatus: true,
       }),
     );
+    await letMountRequestItsStorageReads();
     // The assertion is about batched preload reads only. Stop after the read
     // latency so the snapshot does not include unrelated delayed maintenance.
     await advanceTime(20);
@@ -1729,6 +1737,8 @@ describe('indexeddb async storage efficiency: collection', () => {
     });
 
     const renders = createLoggerStore();
+    mockAdapter.clearInstrumentation();
+    const jsonStringify = vi.spyOn(JSON, 'stringify');
     renderHook(() => {
       const results = env.apiStore.useMultipleItems(
         userIds.map((id) => ({ payload: `user-${id}` })),
@@ -1741,8 +1751,21 @@ describe('indexeddb async storage efficiency: collection', () => {
 
     await settleIndexedDbStorage();
     unsubscribe();
+    const userSerializations = jsonStringify.mock.results.filter(
+      (result) =>
+        typeof result.value === 'string' &&
+        result.value.includes('"name":"User '),
+    );
+    jsonStringify.mockRestore();
 
-    // One update restores all the items
+    // The items are read 100 at a time, each read in its own task: reading
+    // and validating many items in one go blocks the main thread for too long
+    expect(
+      mockAdapter.operations.flatMap((operation) =>
+        operation.type === 'readManagedEntries' ? [operation.keys.length] : [],
+      ),
+    ).toMatchInlineSnapshot(`[100, 100]`);
+    // One update restores all the items, whatever the number of reads
     expect(storeUpdates.changesSnapshot).toMatchInlineSnapshot(`
       "
       -> items: 200
@@ -1754,5 +1777,117 @@ describe('indexeddb async storage efficiency: collection', () => {
       -> loaded: 200
       "
     `);
+    // Each user is serialized once, by the restore, for the snapshot a save
+    // compares against. The first save, which runs here too, takes a restored
+    // user as saved instead of serializing it again to compare it.
+    expect(userSerializations.length).toBe(userIds.length);
+  });
+
+  test('items of a page that mount together are restored with one read and one store update', async () => {
+    const storeName = 'col-page-items-hydration';
+    const sessionKey = 'sess1';
+    const userIds = range(1, 4);
+    const mockAdapter = createIndexedDbPersistentStorageTestStore();
+    const collectionScope = mockAdapter.scope(storeName, sessionKey);
+
+    // A previous visit persisted the items the page shows
+    for (const id of userIds) {
+      collectionScope.collection.seedItem(`user-${id}`, {
+        value: { id: `user-${id}`, name: `User ${id}` },
+      });
+    }
+
+    const env = createCollectionEnv({ storeName, sessionKey });
+    await settleStartupBackgroundScan(mockAdapter);
+
+    const storeUpdates = createLoggerStore();
+    const unsubscribe = env.store.subscribe(({ current }) => {
+      storeUpdates.add({ items: Object.keys(current).length });
+    });
+
+    // Each item is shown by its own hook, like the cards of a page
+    mockAdapter.clearInstrumentation();
+    const cards = renderHook(() =>
+      userIds.map((id) =>
+        env.apiStore.useItem(`user-${id}`, { disableRefetchOnMount: true }),
+      ),
+    );
+    await settleIndexedDbStorage();
+    unsubscribe();
+
+    expect(
+      cards.result.current.map((card) => card.data?.value.name),
+    ).toMatchInlineSnapshot(`['User 1', 'User 2', 'User 3', 'User 4']`);
+    // One read brings the items of all the hooks: a read per hook ends in a
+    // main thread task per hook, each one followed by its own store update
+    // and render
+    expect(
+      mockAdapter.operations.flatMap((operation) =>
+        operation.type === 'readManagedEntries' ? [operation.keys.length] : [],
+      ),
+    ).toMatchInlineSnapshot(`[4]`);
+    expect(storeUpdates.changesSnapshot).toMatchInlineSnapshot(`
+      "
+      -> items: 4
+      "
+    `);
+  });
+
+  test('a save serializes only the items that changed since the last one', async () => {
+    const storeName = 'col-save-changed-items';
+    const sessionKey = 'sess1';
+    const userIds = range(1, 20);
+    const mockAdapter = createIndexedDbPersistentStorageTestStore();
+    const collectionScope = mockAdapter.scope(storeName, sessionKey);
+
+    for (const id of userIds) {
+      collectionScope.collection.seedItem(`user-${id}`, {
+        value: { id: `user-${id}`, name: `User ${id}` },
+      });
+    }
+
+    const env = createCollectionEnv({ storeName, sessionKey });
+    await settleStartupBackgroundScan(mockAdapter);
+
+    // The page restores 20 cached users, and the first save runs
+    renderHook(() =>
+      env.apiStore.useMultipleItems(
+        userIds.map((id) => ({ payload: `user-${id}` })),
+        { disableRefetchOnMount: true },
+      ),
+    );
+    await settleIndexedDbStorage();
+    await advanceTime(1100);
+    await settleIndexedDbStorage();
+
+    // One of them is edited
+    const saveCapture =
+      startIndexedDbPersistentStorageOperationCapture(mockAdapter);
+    const jsonStringify = vi.spyOn(JSON, 'stringify');
+    act(() => {
+      env.apiStore.updateItemState('user-1', (draft) => {
+        draft.value.name = 'Edited user';
+      });
+    });
+    await advanceTime(1100);
+    await settleIndexedDbStorage();
+    const userSerializations = jsonStringify.mock.results.flatMap((result) =>
+      typeof result.value === 'string' && result.value.includes('"name":"')
+        ? [result.value]
+        : [],
+    );
+    jsonStringify.mockRestore();
+
+    // The save serializes the edited user alone, once: the other 19 did not
+    // change, so they are not serialized to find that out
+    expect(userSerializations).toMatchInlineSnapshot(
+      `['{"value":{"id":"user-1","name":"Edited user"}}']`,
+    );
+    expect(stripTimelineDurations(saveCapture.finish().timelineString))
+      .toMatchInlineSnapshot(`
+        ""
+        | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","col-save-changed-items","collection.item"] put=["\\"user-1"] delete=[] touch=[] static-policy
+        ""
+      `);
   });
 });
