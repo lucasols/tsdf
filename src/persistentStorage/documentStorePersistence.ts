@@ -145,6 +145,15 @@ export function setupDocumentPersistence<
     return isOfflineNetworkModeActiveSync(config.offline?.session.getConfig());
   }
 
+  /**
+   * Whether the session is offline, for a restore still waiting for storage
+   * at its deadline: its status, not the app's network detection, which can
+   * be async and starts a check on every call.
+   */
+  function isOfflineAtRestoreDeadline(): boolean {
+    return config.offline?.session.getOfflineStatus().isOfflineMode === true;
+  }
+
   function readSyncHydratedDocumentData(): State | null {
     if (localStorageAdapter === null) return null;
 
@@ -235,7 +244,8 @@ export function setupDocumentPersistence<
     preloadPromise = withRestoreDeadline(
       handle.load({ touch: 'coarse' }),
       null,
-      getRestoreDeadline(isOfflineNetworkActive()),
+      getRestoreDeadline(),
+      isOfflineAtRestoreDeadline,
     )
       .then((cached) => {
         if (!cached || currentGeneration !== generation || !storeRef) return;

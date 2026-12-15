@@ -1347,7 +1347,8 @@ export function createCollectionStore<
                 return Object.hasOwn(store.state, itemKey) ? false : itemKey;
               });
               if (unloadedItemKeys.length > 0) {
-                await persistence.preloadItems(unloadedItemKeys);
+                // Reconciling needs the stored temp item, however slow storage is
+                await persistence.preloadItems(unloadedItemKeys, true);
               }
             },
             applyTempReconciliationFromAnotherTab: (

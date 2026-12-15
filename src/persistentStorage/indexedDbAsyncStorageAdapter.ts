@@ -976,10 +976,13 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
   #database: IDBDatabase | null = null;
   #databasePromise: Promise<IDBDatabase> | null = null;
   /**
-   * Set once IndexedDB is given up on for the rest of the page: every later
-   * operation fails right away with it, instead of stalling again.
+   * Set once IndexedDB is given up on, until `#unavailableUntil`: every
+   * operation fails right away with it, instead of stalling again. For the
+   * rest of the page after a stall, until the end of the device's pause after
+   * repeated stalls.
    */
   #unavailableError: Error | null = null;
+  #unavailableUntil = Infinity;
   #scheduledAbandonedDatabasesDelete = false;
   /** Name of the database the last connection was opened to. */
   #openedDatabaseName: string;
@@ -1154,11 +1157,14 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
    * before 126).
    */
   async hasStorage(): Promise<boolean> {
+    if (this.#getUnavailableError() !== null) return false;
     if (this.#databasePromise !== null) return true;
-    if (this.#unavailableError !== null) return false;
+    const recoveryState = readIndexedDbRecoveryState(this.databaseName);
+    // Also on pages that open no connection, e.g. signed out ones
+    this.#scheduleAbandonedDatabasesDelete(recoveryState);
     const databaseName = getCurrentDatabaseName(
       this.databaseName,
-      readIndexedDbRecoveryState(this.databaseName),
+      recoveryState,
     );
     if (databaseName === null) return false;
     // Typed as optional: the DOM types assume every browser has it
@@ -2278,10 +2284,6 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
       return this.#databasePromise;
     }
 
-    const givenUpError = givenUpIndexedDbDatabases.get(this.databaseName);
-    // Given up on by another adapter of the page
-    if (givenUpError !== undefined) throw this.#giveUp(givenUpError);
-
     // Read on every new connection, so a tab follows a switch to a fresh
     // database that another tab made after a stall.
     const recoveryState = readIndexedDbRecoveryState(this.databaseName);
@@ -2290,7 +2292,8 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
       recoveryState,
     );
     if (databaseName === null) {
-      // Turned off on this device after repeated stalls, already reported
+      // Turned off on this device after repeated stalls, already reported:
+      // tried again once that is over, also in a page that stays open
       throw this.#giveUp(
         markStorageErrorReportedOnce(
           new Error(
@@ -2298,18 +2301,10 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
           ),
           true,
         ),
+        recoveryState?.u,
       );
     }
-    if (
-      recoveryState?.p !== undefined &&
-      !this.#scheduledAbandonedDatabasesDelete
-    ) {
-      this.#scheduledAbandonedDatabasesDelete = true;
-      const abandonedDatabaseNames = recoveryState.p;
-      scheduleIdleCleanup(() =>
-        deleteAbandonedDatabases(this.databaseName, abandonedDatabaseNames),
-      );
-    }
+    this.#scheduleAbandonedDatabasesDelete(recoveryState);
     this.#openedDatabaseName = databaseName;
 
     const opening = new Promise<IDBDatabase>((resolve, reject) => {
@@ -2357,8 +2352,14 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
         watch.stop();
         const database = request.result;
         if (this.#databasePromise !== opening) {
-          // Given up on as stalled: nobody is waiting for this connection.
+          // Given up on, as stalled by its watch (which already rejected it)
+          // or with the whole database, while operations may still wait for
+          // it: they fail like the ones that come after.
           database.close();
+          reject(
+            this.#unavailableError ??
+              new Error('IndexedDB connection was given up on.'),
+          );
           return;
         }
 
@@ -2404,21 +2405,61 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
     run: (database: IDBDatabase) => Promise<T>,
     isRetry = false,
   ): Promise<T> {
-    if (this.#unavailableError !== null) throw this.#unavailableError;
+    const unavailableError = this.#getUnavailableError();
+    if (unavailableError !== null) throw unavailableError;
 
     let database: IDBDatabase | undefined;
+    let databaseName = this.databaseName;
     try {
-      database = await this.#getDatabase();
+      const opening = this.#getDatabase();
+      // Set by `#getDatabase` before it waits for anything
+      databaseName = this.#openedDatabaseName;
+      database = await opening;
       return await run(database);
     } catch (error) {
       if (!isIndexedDbConnectionError(error)) throw error;
       if (database !== undefined) this.#dropDatabase(database);
       if (!isRetry) return this.#withConnection(run, true);
       if (error instanceof Error && error.name === 'TimeoutError') {
-        throw this.#giveUpAfterStall();
+        throw this.#giveUpAfterStall(databaseName);
       }
       throw error;
     }
+  }
+
+  /**
+   * The error operations fail with right away while IndexedDB is given up on,
+   * by this adapter or by another one of the page on the same database, even
+   * one that still has a connection open.
+   */
+  #getUnavailableError(): Error | null {
+    if (
+      this.#unavailableError !== null &&
+      Date.now() >= this.#unavailableUntil
+    ) {
+      // The device's pause after repeated stalls is over
+      this.#unavailableError = null;
+    }
+    if (this.#unavailableError !== null) return this.#unavailableError;
+
+    const givenUpError = givenUpIndexedDbDatabases.get(this.databaseName);
+    return givenUpError === undefined ? null : this.#giveUp(givenUpError);
+  }
+
+  #scheduleAbandonedDatabasesDelete(
+    recoveryState: IndexedDbRecoveryState | null,
+  ): void {
+    if (
+      recoveryState?.p === undefined ||
+      this.#scheduledAbandonedDatabasesDelete
+    ) {
+      return;
+    }
+    this.#scheduledAbandonedDatabasesDelete = true;
+    const abandonedDatabaseNames = recoveryState.p;
+    scheduleIdleCleanup(() =>
+      deleteAbandonedDatabases(this.databaseName, abandonedDatabaseNames),
+    );
   }
 
   /**
@@ -2429,12 +2470,9 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
    * stalls too, the browser's whole IndexedDB is probably hung, and
    * persistence stays off on the device for a day.
    */
-  #giveUpAfterStall(): Error {
-    if (this.#unavailableError !== null) return this.#unavailableError;
-
-    const stalledDatabaseName = this.#openedDatabaseName;
-    const givenUpError = givenUpIndexedDbDatabases.get(this.databaseName);
-    if (givenUpError !== undefined) return this.#giveUp(givenUpError);
+  #giveUpAfterStall(stalledDatabaseName: string): Error {
+    const unavailableError = this.#getUnavailableError();
+    if (unavailableError !== null) return unavailableError;
 
     const now = Date.now();
     const state = readIndexedDbRecoveryState(this.databaseName) ?? {
@@ -2476,8 +2514,9 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
     return this.#giveUp(markStorageErrorReportedOnce(error));
   }
 
-  #giveUp(error: Error): Error {
+  #giveUp(error: Error, until = Infinity): Error {
     this.#unavailableError = error;
+    this.#unavailableUntil = until;
     this.#databasePromise = null;
     if (this.#database !== null) this.#dropDatabase(this.#database);
     return error;

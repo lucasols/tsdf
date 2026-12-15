@@ -15,11 +15,10 @@ const RESTORE_DEADLINE_MS = 3_000;
 
 /**
  * When a restore starting now stops waiting for storage, for
- * `withRestoreDeadline`. `null` while the device is offline: no fetch can
- * replace the cache then, so the restore waits for it however slow it is.
+ * `withRestoreDeadline`.
  */
-export function getRestoreDeadline(isOffline: boolean): number | null {
-  return isOffline ? null : Date.now() + RESTORE_DEADLINE_MS;
+export function getRestoreDeadline(): number {
+  return Date.now() + RESTORE_DEADLINE_MS;
 }
 
 /**
@@ -27,17 +26,25 @@ export function getRestoreDeadline(isOffline: boolean): number | null {
  * does not settle by `deadlineAt` (from `getRestoreDeadline`, shared by the
  * reads of one restore), so the fetch waiting for the restore starts. What the
  * read returns later is dropped: the store may already hold newer data.
+ *
+ * `deadlineAt` `null` waits for the read. So does a read still pending at the
+ * deadline while `isOffline()`: no fetch can replace the cache then, so it is
+ * waited for however slow it is. The status is checked then, not at the start,
+ * since it may only be known, or change, while the read runs.
  */
 export function withRestoreDeadline<T>(
   read: Promise<T>,
   miss: T,
   deadlineAt: number | null,
+  isOffline: () => boolean,
 ): Promise<T> {
   if (deadlineAt === null) return read;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<T>((resolve) => {
     timer = setTimeout(
-      () => resolve(miss),
+      () => {
+        if (!isOffline()) resolve(miss);
+      },
       Math.max(0, deadlineAt - Date.now()),
     );
   });

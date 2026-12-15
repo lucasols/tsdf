@@ -1557,13 +1557,11 @@ describe('recovering from an IndexedDB that stopped responding', () => {
     await flushAllTimers();
     expect(adapterOpenedDatabaseNames).toMatchInlineSnapshot(`[]`);
     expect(persistentStorageErrors).toMatchInlineSnapshot(`[]`);
-    closeApps();
 
-    // A day later IndexedDB is tried again, on yet another fresh database.
+    // A day later IndexedDB is tried again, on yet another fresh database,
+    // also by the page still open since then.
     vi.setSystemTime(Date.now() + 24 * 60 * 60 * 1000);
-    adapterOpenedDatabaseNames = [];
-    const retryLoad = createDocumentApp('doc-hung-device', 5);
-    renderHook(() => retryLoad.env.apiStore.useDocument());
+    editDocument(disabledLoad.env, 5);
     await flushAllTimers();
     expect(
       labelDatabaseNames(adapterOpenedDatabaseNames),
@@ -1605,6 +1603,63 @@ describe('recovering from an IndexedDB that stopped responding', () => {
     expect(
       labelDatabaseNames(adapterOpenedDatabaseNames),
     ).toMatchInlineSnapshot(`['db']`);
+  });
+
+  test('a page that stores nothing, e.g. signed out, still deletes the stuck database', async () => {
+    // A previous visit created the database, then a page load gave it up.
+    const previousVisit = createDocumentApp('doc-signed-out', 0);
+    renderHook(() => previousVisit.env.apiStore.useDocument());
+    await flushAllTimers();
+    closeApps();
+    const storage = freezeStorage();
+    const stalledLoad = createDocumentApp('doc-signed-out', 1);
+    renderHook(() => stalledLoad.env.apiStore.useDocument());
+    await waitUntilIndexedDbIsGivenUp();
+    storage.recoverLosingPendingWork();
+    closeApps();
+
+    // The user signs out and comes back the next day, after the cleanup
+    // cooldown: the page has no session to store anything for, so it never
+    // opens a database, but its startup cleanup still deletes the stuck one.
+    vi.setSystemTime(Date.now() + 13 * 60 * 60 * 1000);
+    const adapter = createAdapter();
+    const env = createDocumentStoreTestEnv(2, {
+      id: 'doc-signed-out',
+      getSessionKey: () => false,
+      persistentStorage: { adapter, schema: documentSchema },
+    });
+    apps.push({ adapter, dispose: () => env.apiStore.dispose() });
+    renderHook(() => env.apiStore.useDocument());
+    await flushAllTimers();
+
+    expect(await listDatabaseNames()).toMatchInlineSnapshot(`[]`);
+    expect(persistentStorageErrors).toHaveLength(1);
+  });
+
+  test('a store of another adapter instance stops using the stuck database, even with a connection already open', async () => {
+    // Two adapter instances of the app share the database, e.g. the default
+    // adapter and one created with the default name. One of them has a
+    // connection open already.
+    const settings = createDocumentApp('doc-settings', 1);
+    renderHook(() => settings.env.apiStore.useDocument());
+    await flushAllTimers();
+
+    // The database stops answering for the other one, and is given up on.
+    const storage = freezeStorage();
+    const profile = createDocumentApp('doc-profile', 2);
+    renderHook(() => profile.env.apiStore.useDocument());
+    await waitUntilIndexedDbIsGivenUp();
+    expect(persistentStorageErrors).toHaveLength(1);
+
+    // IndexedDB answers again later in the page. The database given up on is
+    // deleted on the next page load, so nothing is written to it anymore.
+    storage.recoverLosingPendingWork();
+    editDocument(settings.env, 5);
+    await flushAllTimers();
+    expect(await readPersistedEntries()).toMatchInlineSnapshot(
+      `doc-settings/d: { value: 1 }`,
+    );
+    expect(persistentStorageErrors).toHaveLength(1);
   });
 
   test('a delete of the stuck database that hangs is tried again on later page loads', async () => {

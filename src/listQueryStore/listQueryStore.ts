@@ -3106,7 +3106,9 @@ export function createListQueryStore<
     };
 
     return Promise.all([
-      unloadedItemKeys.length > 0 && persistence.preloadItems(unloadedItemKeys),
+      // Reconciling needs the stored temp items, however slow storage is
+      unloadedItemKeys.length > 0 &&
+        persistence.preloadItems(unloadedItemKeys, true),
       loadQueries(),
     ]);
   }
@@ -4011,8 +4013,9 @@ export function createListQueryStore<
       store,
       registerActiveStandaloneItems,
       touchItems,
+      // A miss means the pending item was deleted: storage is waited for
       persistence?.preloadItems
-        ? (itemKeys) => persistence.preloadItems(itemKeys)
+        ? (itemKeys) => persistence.preloadItems(itemKeys, true)
         : undefined,
       !!persistence && !persistence.hasAsyncPreload,
       persistence?.readHydratedItem,

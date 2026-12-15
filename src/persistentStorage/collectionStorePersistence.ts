@@ -137,7 +137,15 @@ type CollectionPersistenceSetup<
   ): TSFDCollectionState<ItemState, ItemPayload>;
   attach(store: Store<TSFDCollectionState<ItemState, ItemPayload>>): void;
   maybeHydrateItems(itemKeys: string[]): Promise<boolean[]>;
-  preloadItems(itemKeys: string[]): Promise<boolean[]>;
+  /**
+   * `waitForStorage`: wait for the read however slow storage is, for callers
+   * that need what it holds (offline replay, pending offline items) rather
+   * than a fetch waiting for the cache, which only waits a few seconds.
+   */
+  preloadItems(
+    itemKeys: string[],
+    waitForStorage?: boolean,
+  ): Promise<boolean[]>;
   getHydratedItemKeys(this: void): string[];
   readHydratedItem(
     this: void,
@@ -327,6 +335,8 @@ export function setupCollectionPersistence<
   // The async storage preloads asked for in the current tick, read together
   let preloadBatch: {
     itemKeys: string[];
+    /** Read without the restore deadline: a caller needs what storage holds */
+    waitForStorage: boolean;
     promise: Promise<Map<string, boolean>>;
   } | null = null;
   const persistedSnapshotByKey = new Map<string, string>();
@@ -365,6 +375,15 @@ export function setupCollectionPersistence<
 
   function isOfflineNetworkActive(): boolean {
     return isOfflineNetworkModeActiveSync(config.offline?.session.getConfig());
+  }
+
+  /**
+   * Whether the session is offline, for a restore still waiting for storage
+   * at its deadline: its status, not the app's network detection, which can
+   * be async and starts a check on every call.
+   */
+  function isOfflineAtRestoreDeadline(): boolean {
+    return config.offline?.session.getOfflineStatus().isOfflineMode === true;
   }
 
   function clearSaveTimer(): void {
@@ -937,11 +956,12 @@ export function setupCollectionPersistence<
   async function restorePersistedItems(
     itemKeys: string[],
     currentGeneration: number,
+    waitForStorage: boolean,
   ): Promise<Map<string, boolean>> {
     const resolved = new Map<string, boolean>();
     let toMaterialize: Parameters<typeof materializeHydratedItems>[0] = [];
     const isChunked = itemKeys.length > ITEM_RESTORE_CHUNK_SIZE;
-    const deadlineAt = getRestoreDeadline(isOfflineNetworkActive());
+    const deadlineAt = waitForStorage ? null : getRestoreDeadline();
 
     for (
       let start = 0;
@@ -955,6 +975,7 @@ export function setupCollectionPersistence<
         namespace.loadManyWithSizes(chunkKeys, { touch: 'coarse' }),
         null,
         deadlineAt,
+        isOfflineAtRestoreDeadline,
       );
       // Nothing of a restore that a reset interrupted is available
       if (currentGeneration !== generation || !storeRef) return new Map();
@@ -994,24 +1015,34 @@ export function setupCollectionPersistence<
    * read and restored in one store update, instead of one of each per caller:
    * every update copies the state and runs the selectors of all hooks.
    */
-  function preloadAsyncItem(itemKey: string): Promise<boolean> {
+  function preloadAsyncItem(
+    itemKey: string,
+    waitForStorage: boolean,
+  ): Promise<boolean> {
     const existingPromise = pendingPreloads.get(itemKey);
     if (existingPromise) return existingPromise;
 
     const currentGeneration = generation;
     let batch = preloadBatch;
     if (batch === null) {
-      const batchKeys: string[] = [];
-      batch = {
-        itemKeys: batchKeys,
+      const newBatch: NonNullable<typeof preloadBatch> = {
+        itemKeys: [],
+        waitForStorage,
         promise: Promise.resolve().then(() => {
-          if (preloadBatch?.itemKeys === batchKeys) preloadBatch = null;
-          return restorePersistedItems(batchKeys, currentGeneration);
+          if (preloadBatch === newBatch) preloadBatch = null;
+          return restorePersistedItems(
+            newBatch.itemKeys,
+            currentGeneration,
+            newBatch.waitForStorage,
+          );
         }),
       };
+      batch = newBatch;
       preloadBatch = batch;
     }
     batch.itemKeys.push(itemKey);
+    // A caller that needs what storage holds makes the whole batch wait for it
+    if (waitForStorage) batch.waitForStorage = true;
 
     const promise = batch.promise
       .then((resolved) => resolved.get(itemKey) ?? false)
@@ -1024,7 +1055,10 @@ export function setupCollectionPersistence<
     return promise;
   }
 
-  async function preloadItems(itemKeys: string[]): Promise<boolean[]> {
+  async function preloadItems(
+    itemKeys: string[],
+    waitForStorage = false,
+  ): Promise<boolean[]> {
     if (localStorageAdapter !== null) {
       return preloadLocalStorageItems(itemKeys);
     }
@@ -1038,7 +1072,7 @@ export function setupCollectionPersistence<
           return Promise.resolve(existingItem !== null);
         }
 
-        return preloadAsyncItem(itemKey);
+        return preloadAsyncItem(itemKey, waitForStorage);
       }),
     );
   }
