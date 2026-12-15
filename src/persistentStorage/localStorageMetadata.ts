@@ -24,6 +24,7 @@ import {
   getSerializedStringSize,
   isQuotaExceededError,
 } from './persistenceUtils';
+import { getPersistentStorageResetError } from './persistentStorageResetState';
 import type { IdleCleanupContext } from './scheduleIdleCleanup';
 import {
   COLLECTION_STORAGE_ENTRY_PREFIX,
@@ -139,7 +140,10 @@ let managedLocalStorageQuotaRecoveryActive = false;
  * every subsequent flush.
  */
 export function isLocalStorageQuotaWritesDisabled(): boolean {
-  return managedLocalStorageQuotaWritesDisabled;
+  return (
+    managedLocalStorageQuotaWritesDisabled ||
+    getPersistentStorageResetError() !== null
+  );
 }
 
 /**
@@ -216,7 +220,7 @@ export function setManagedLocalStorageItemWithQuotaRecovery(
   value: string,
   io: ManagedLocalStorageIo,
 ): boolean {
-  if (managedLocalStorageQuotaWritesDisabled) return false;
+  if (isLocalStorageQuotaWritesDisabled()) return false;
 
   try {
     localStorage.setItem(key, value);
@@ -481,6 +485,22 @@ const managedLocalStorageGlobalMaintenanceSchema = rc_object({
 /** Removed store ids already cleaned, keyed by the adapter's storage id. */
 const removedStoresCleanupSchema = rc_record(rc_array(rc_string));
 
+/**
+ * Removes every `localStorage` entry TSDF owns, all under `tsdf.`: the data of
+ * `'local-sync'` stores, offline queues and statuses, and their metadata, in
+ * every session. Other keys of the origin are kept.
+ */
+export function removeAllManagedLocalStorageEntries(): void {
+  try {
+    for (const key of directManagedLocalStorageIo.listKeys()) {
+      if (key.startsWith('tsdf.')) localStorage.removeItem(key);
+    }
+  } catch {
+    // Unavailable `localStorage`: nothing is stored there either
+  }
+  parsedManifestCache.clear();
+}
+
 export type RemovedStoresCleanupMarker = Record<string, string[]>;
 
 /**
@@ -505,6 +525,8 @@ export function readRemovedStoresCleanupMarker(): RemovedStoresCleanupMarker {
 export function writeRemovedStoresCleanupMarker(
   marker: RemovedStoresCleanupMarker,
 ): void {
+  // A cleanup that ran while the reset removed the data saw nothing to clean
+  if (getPersistentStorageResetError() !== null) return;
   try {
     localStorage.setItem(REMOVED_STORES_CLEANUP_KEY, JSON.stringify(marker));
   } catch {

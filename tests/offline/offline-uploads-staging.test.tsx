@@ -9,6 +9,7 @@ import {
   clearSessionStorage,
   createStoreManager,
   opfsOfflineUploadAdapter,
+  resetPersistentStorage,
 } from '../../src/main';
 import { createDocumentStoreTestEnv } from '../mocks/documentStoreTestEnv';
 import { createMockBrowserOpfs } from '../mocks/mockBrowserOpfs';
@@ -959,6 +960,80 @@ test('clearAllSessionStorage on logout removes the staged uploads of a session n
         ├ binary.blob (0.04 kb)
         └ metadata.json (0.34 kb)"
   `);
+});
+
+test('resetPersistentStorage removes the staged uploads of every session, and nothing is staged again before the page reloads', async () => {
+  const mockBrowserOpfs = createMockBrowserOpfs();
+
+  function createOrgSession(sessionKey: string) {
+    return createStoreManager({
+      getSessionKey: () => sessionKey,
+      errorNormalizer: normalizeError,
+      offlineSession: {
+        network: network.config,
+        uploads: {
+          adapter: opfsOfflineUploadAdapter,
+          upload: ({ id }) => Promise.resolve(`server:${id}`),
+        },
+      },
+    });
+  }
+
+  function stagePhoto(session: ReturnType<typeof createOrgSession>) {
+    return resolveAfterAllTimers(
+      session.saveOfflineUpload({
+        id: 'photo',
+        file: new File(['photo bytes'], 'photo.jpg', {
+          type: 'image/jpeg',
+          lastModified: 1,
+        }),
+      }),
+    );
+  }
+
+  // --- Setup: the user staged a photo in two orgs ---
+  network.setOffline();
+  const orgA = createOrgSession('reset-org-a');
+  const orgB = createOrgSession('reset-org-b');
+  for (const session of [orgA, orgB]) (await stagePhoto(session)).unwrap();
+  expect(getOpfsDirTree(mockBrowserOpfs)).toMatchInlineSnapshot(`
+    "tsdf-uploads (0.77 kb)
+    ├ reset-org-a (0.37 kb)
+    │ └ photo (0.35 kb)
+    │   ├ binary.blob (0.04 kb)
+    │   └ metadata.json (0.30 kb)
+    └ reset-org-b (0.37 kb)
+      └ photo (0.35 kb)
+        ├ binary.blob (0.04 kb)
+        └ metadata.json (0.30 kb)"
+  `);
+
+  // --- Action: the user resets the local data ---
+  await resolveAfterAllTimers(resetPersistentStorage());
+
+  // The photos of both orgs are gone.
+  expect(getOpfsDirTree(mockBrowserOpfs)).toMatchInlineSnapshot(`"empty"`);
+
+  // Until the app reloads the page, a photo attached meanwhile can't be kept,
+  // so staging it fails instead of pretending it was saved.
+  const saveAfterReset = await stagePhoto(orgA);
+  expect(saveAfterReset.ok).toBe(false);
+  expect(getOpfsDirTree(mockBrowserOpfs)).toMatchInlineSnapshot(`"empty"`);
+});
+
+test('resetPersistentStorage settles within a few seconds when OPFS does not answer', async () => {
+  createMockBrowserOpfs();
+  // The browser's storage never answers
+  const getDirectory = vi
+    .spyOn(navigator.storage, 'getDirectory')
+    .mockReturnValue(new Promise(() => {}));
+
+  // The app can reload the page anyway: what OPFS could not remove is left to
+  // the regular expiry.
+  const startedAt = Date.now();
+  await resolveAfterAllTimers(resetPersistentStorage());
+  expect(Date.now() - startedAt).toMatchInlineSnapshot(`3000`);
+  getDirectory.mockRestore();
 });
 
 test('uploads named metadata.json still rehydrate their original bytes after restart', async () => {

@@ -20,9 +20,10 @@ import {
   getFileHandleIfExists,
   getNavigatorStorageDirectory,
   getNavigatorStorageDirectoryIfAvailable,
+  OPFS_UPLOADS_ROOT_DIR,
 } from './opfsHelpers';
+import { getPersistentStorageResetError } from './persistentStorageResetState';
 
-const OPFS_UPLOADS_ROOT_DIR = 'tsdf-uploads';
 const METADATA_FILE_NAME = 'metadata.json';
 const BINARY_FILE_NAME = 'binary.blob';
 
@@ -368,6 +369,8 @@ class OpfsOfflineUploadDriver implements OfflineUploadAdapter {
    * OPFS is unavailable.
    */
   async #getExistingRootDir(): Promise<FileSystemDirectoryHandle | null> {
+    // Nothing is read or listed from a storage the app reset
+    if (getPersistentStorageResetError() !== null) return null;
     try {
       if (this.#rootDirPromise !== null) return await this.#rootDirPromise;
 
@@ -384,6 +387,9 @@ class OpfsOfflineUploadDriver implements OfflineUploadAdapter {
   }
 
   async #getRootDir(): Promise<FileSystemDirectoryHandle> {
+    // Nothing of before the reset is written back
+    const resetError = getPersistentStorageResetError();
+    if (resetError !== null) throw resetError;
     const rootDirPromise = (this.#rootDirPromise ??= (async () => {
       const root = await getNavigatorStorageDirectory();
       return root.getDirectoryHandle(OPFS_UPLOADS_ROOT_DIR, { create: true });

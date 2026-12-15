@@ -16,18 +16,19 @@ See also: [Document Store](./document-store.md) | [Collection Store](./collectio
 
 Exported from `tsdf`:
 
-| Export                                                                                                       | Description                                                      |
-| ------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------- |
-| `PersistentStorageSchema`                                                                                    | Schema type supported by cache validation                        |
-| `PersistentStorageDataSchema` / `ConvertedPersistentStorageDataSchema`                                       | Direct or converted persisted data schema config                 |
-| `StorageAdapter`                                                                                             | `'local-sync'` or a managed async storage adapter                |
-| `DocumentPersistentStorageConfig` / `CollectionPersistentStorageConfig` / `ListQueryPersistentStorageConfig` | Store-level persistence config types                             |
-| `createStoreManager(options)`                                                                                | Creates the shared store manager used by all stores              |
-| `RemovedStore`                                                                                               | A deleted store listed in the manager's `removedStores`          |
-| `PersistentStoragePreloadResult<Payload>`                                                                    | Return shape for preload methods                                 |
-| `localPersistentStorage`                                                                                     | Built-in localStorage helper used by the `'local-sync'` adapter  |
-| `clearSessionStorage(sessionKey, adapter)`                                                                   | Clears all TSDF entries for one session/adapter                  |
-| `clearAllSessionStorage(sessionKey)`                                                                         | Clears all TSDF entries for one session across built-in adapters |
+| Export                                                                                                       | Description                                                                |
+| ------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------- |
+| `PersistentStorageSchema`                                                                                    | Schema type supported by cache validation                                  |
+| `PersistentStorageDataSchema` / `ConvertedPersistentStorageDataSchema`                                       | Direct or converted persisted data schema config                           |
+| `StorageAdapter`                                                                                             | `'local-sync'` or a managed async storage adapter                          |
+| `DocumentPersistentStorageConfig` / `CollectionPersistentStorageConfig` / `ListQueryPersistentStorageConfig` | Store-level persistence config types                                       |
+| `createStoreManager(options)`                                                                                | Creates the shared store manager used by all stores                        |
+| `RemovedStore`                                                                                               | A deleted store listed in the manager's `removedStores`                    |
+| `PersistentStoragePreloadResult<Payload>`                                                                    | Return shape for preload methods                                           |
+| `localPersistentStorage`                                                                                     | Built-in localStorage helper used by the `'local-sync'` adapter            |
+| `clearSessionStorage(sessionKey, adapter)`                                                                   | Clears all TSDF entries for one session/adapter                            |
+| `clearAllSessionStorage(sessionKey)`                                                                         | Clears all TSDF entries for one session across built-in adapters           |
+| `resetPersistentStorage()`                                                                                   | Deletes everything TSDF stored on the device, even when IndexedDB is stuck |
 
 Exported from async-storage subpaths:
 
@@ -179,6 +180,27 @@ Browsers can take an IndexedDB connection away from a page that keeps running: t
 - When IndexedDB stops answering — an open or a transaction delivers no event at all — the operation is treated like a lost connection after two consecutive checks, 15 seconds apart, during which no event of the same database reached the page while the tab was visible (30 to 45 seconds). Progress is what is measured, not total duration: a large batch on a slow device is never cut short in the tab running it. Only events reaching this page count, so an operation of another tab that waits more than 30 seconds behind that batch can still be given up and retried. A check interval during which the tab was hidden at any point, or the page was not running at all (frozen tab, sleeping device), does not count, so an operation is never given up the moment a page resumes.
 
 If the second attempt also fails, the error is reported through `onPersistentStorageError`. Recovery depends on the browser accepting a new connection; some Safari versions refuse one until the page is reloaded, in which case each failing operation is reported instead of staying pending.
+
+#### When IndexedDB stops responding
+
+The cache never holds back the network. A store that waits for a cache restore before fetching (a hook's first mount, `awaitFetch`, `awaitListQueryFetch`, `awaitItemFetch`, the preload APIs) waits at most 3 seconds for it, then fetches as if nothing was cached; for a list query, those 3 seconds cover its queries and their items. The read goes on, and when it answers it restores only what the store still does not have, so it never replaces fetched data. A store with [offline support](./offline.md) whose session is offline when the 3 seconds are up keeps waiting for the cache, since no fetch can replace it, and fetches if the device is back online first. A screen that asks for more items while it waits (e.g. a list of items that keeps changing) does not wait longer for the items it already asked for. The reads that need what is stored rather than a head start on the fetch always wait for storage: the items and lists that replayed offline work reconciles, and the items `usePendingOfflineItems` checks.
+
+Stores with offline support read the changes queued on the device before they fetch, and wait at most the same 3 seconds for that read too. The read goes on, and when it answers its queued changes are marked as pending and sent as usual; the fetched data shows them once they are sent and the data is revalidated. Until then, on an IndexedDB that takes more than 3 seconds to answer, the fetched data does not show the queued changes yet, and an item created offline whose creation is not sent yet can be fetched, which fails until it is sent. Mutations are different: a mutation of a store with offline support still waits for that read before it is sent, so changes go out in the order they were made. On an IndexedDB that stopped responding, the first change saved in the page is sent once IndexedDB is given up on (see below), up to a minute and a half after the page loaded; it is not lost meanwhile, and `blockWindowClose` is held until it settles.
+
+When an operation stops answering on a new connection too, IndexedDB is given up on for the rest of the page: every later operation of the page fails right away instead of stalling again, so reads are cache misses and writes are not stored, as when a write fails (see below). The app is told once through `onPersistentStorageError`, with a `TimeoutError` whose message says what happens next, also when another adapter of the page uses the same database. The device also remembers it in `localStorage` (`tsdf-indexeddb-recovery:<databaseName>`):
+
+- The next page load tries the same database again, with the data in it: a stall is often temporary, e.g. a tab coming back from the background, or a browser whose IndexedDB only answers again after a reload. The other tabs of the app that were already open, and stop getting answers in the same incident, count as the same stall.
+- If the same database stops answering again, within a week of the previous stall, it may be stuck or damaged: the next page load opens a fresh database (`<databaseName>-tsdf-recovery-1`, then `-2`, and so on) and deletes the one given up on in idle time. A delete is never waited for, since it can hang like the database did; one that does not succeed is tried again on a later page load. Pages that store nothing (e.g. signed out) delete it too, during their startup cleanup, which also deletes a fresh database the device forgot about because the app cleared `localStorage`. Tabs still open on the old database move to the fresh one when they next open a connection.
+- If the fresh database stops answering too, within a week of the previous stall, the browser's whole IndexedDB is probably hung: IndexedDB persistence is disabled on the device for 24 hours, then tried again on another fresh database, also by tabs that stayed open meanwhile. While it is disabled, stores run on the network alone, IndexedDB is not opened, and the app is not told again.
+
+Cached data and offline work stored in a database that is abandoned for a fresh one are not recovered. The page's queued mutations stay in memory and are still sent if the connection comes back before the page is closed. The ones queued after IndexedDB was given up on are flagged as not stored on the device (see [Offline - Changes not stored on the device](./offline.md#changes-not-stored-on-the-device)); the ones queued before are not: they are still in the database, which the next page load tries again after a first stall, but are lost if the database is abandoned before they are sent. This includes a tab that was still working on the old database when the device moved on: its queued mutations that only exist in that database are lost once the database is deleted.
+
+The give-up also covers the offline queue, which the page can no longer update. Two consequences follow when IndexedDB answers again later in the same page, before a reload:
+
+- Queued mutations stored before the give-up are still sent, but their queue entries cannot be removed. The next page load, which reopens the same database after a first stall, sends them again, so an older change can be applied again over a newer one. Prefer idempotent mutation endpoints (see [Offline](./offline.md)).
+- A store first used after the give-up reads an empty queue. The cleanup of staged offline uploads can then remove the files of a queued mutation stored before the give-up, which then fails on a later page load with a missing upload.
+
+This only starts when an operation makes no progress at all. For an IndexedDB that is only slow, or cached data that is wrong, the app can offer a manual reset: see [Resetting the device's stored data](#resetting-the-devices-stored-data).
 
 #### When a write fails
 
@@ -417,6 +439,27 @@ session.
 - `clearAllSessionStorage(sessionKey)`:
   remove TSDF entries for one session across the built-in `local-sync`, OPFS, and IndexedDB adapters, and the files staged for that session with the built-in `opfsOfflineUploadAdapter`, even when the offline session of that key was not started in the page.
 
-Both also remove the staged offline uploads of the session from the upload adapter it was configured with, when the offline session of that key was started in the page. Files staged with a custom upload adapter for a session not opened in the page are not reached: clear them with that adapter's `clearSession(sessionKey)`.
+Both also remove the staged offline uploads of the session from the upload adapter it was configured with, when the offline session of that key was started in the page. Files staged with a custom upload adapter for a session not opened in the page are not reached: clear them with that adapter's `clearSession(sessionKey)`. When the adapter fails to clear its entries (e.g. an IndexedDB given up on after it stopped responding), the offline status and staged uploads of the session are still removed before the returned promise rejects.
 
 Use these on logout, user switch, or explicit privacy actions. They clear every store of the session, so do not use them to clean up after a deleted store: declare it in `removedStores` instead (see [Deleting a store](#deleting-a-store)).
+
+### Resetting the device's stored data
+
+`resetPersistentStorage()` deletes everything TSDF stored on the device, in every session: the cached data and the offline queues of the stores using `'local-sync'`, `indexedDbPersistentStorage` / `createIndexedDbPersistentStorage(...)` or `opfsPersistentStorage`, and the files staged with `opfsOfflineUploadAdapter`. Custom adapters (`createAsyncStorageAdapter(driver)`) and custom upload adapters are not reached: clear their data in the app, before reloading. It is meant for a "reset local data" action, e.g. in a support page, when cached data is wrong or IndexedDB is too slow to use:
+
+```ts
+import { resetPersistentStorage } from 'tsdf';
+
+async function resetLocalData() {
+  await resetPersistentStorage();
+  location.reload();
+}
+```
+
+- It works when IndexedDB stopped responding, or answers only after many seconds: nothing waits for IndexedDB. The device moves to fresh databases, named after the time of the reset (see [When IndexedDB stops responding](#when-indexeddb-stops-responding)), and the previous ones are deleted in the background, also on later page loads until it succeeds. IndexedDB persistence turned off on the device after it stopped responding is used again.
+- OPFS is given at most 3 seconds to remove its files. What it could not remove by then stays: cached data is removed by the regular expiry, but offline queues never expire, so their changes are sent after the reload. This only happens when OPFS fails or is that slow; call the reset again to retry.
+- Only the `localStorage` keys TSDF owns are removed (`tsdf.` and the IndexedDB recovery state, which then holds the move to fresh databases), so the app's own keys, e.g. a login token, are kept.
+- IndexedDB databases of `createIndexedDbPersistentStorage({ databaseName })` adapters are reached when the adapter was created in the page, or when that database stopped responding on the device before. The default database always is.
+- Reload the page right after the returned promise settles. Until then, every persistence read of the page misses and every write is dropped, so nothing of before the reset is written back, and no error is reported for it. An offline change made meanwhile is kept in memory only, which holds the store manager's [`blockWindowClose`](./mutations.md#window-close-blocking): make the app's handler let this reload through. Other tabs of the app keep their state, and may write it back: reload them too.
+
+Changes not sent yet are lost, those queued offline included. To ask the user first, check the offline work of each session the user works in: `getGlobalOfflineEntities(sessionKey)` lists the entities with queued changes (`pendingMutations`) or a resolution to make (`requiresResolution`), and the store manager's `getOfflineUploads()` lists the staged files. They only know what this page has read: when IndexedDB does not answer, the queue of an earlier page load may not be readable at all.

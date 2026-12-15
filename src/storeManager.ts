@@ -48,6 +48,7 @@ import {
   scheduleRemovedStoresCleanup,
   type RemovedStore,
 } from './persistentStorage/removedStoresCleanup';
+import { reportMarkedStorageErrorsOnce } from './persistentStorage/reportStorageErrorOnce';
 import type { PersistentStorageErrorHandler } from './persistentStorage/types';
 import type { BrowserTabsPriorityTimings } from './utils/browserTabsPriority';
 import {
@@ -757,7 +758,10 @@ export function createStoreManager<
 
   storeManagerRegistry.set(storeManager, registry);
   storeManagerOfflineSessionRegistry.set(storeManager, resolvedOfflineSession);
-  scheduleRemovedStoresCleanup(removedStores, options.onPersistentStorageError);
+  scheduleRemovedStoresCleanup(
+    removedStores,
+    reportMarkedStorageErrorsOnce(options.onPersistentStorageError),
+  );
 
   return storeManager;
 }

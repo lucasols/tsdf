@@ -68,6 +68,7 @@ import type {
 } from '../persistentStorage/offlineUploadTypes';
 import { getPersistenceSessionKeyGetter } from '../persistentStorage/persistenceUtils';
 import { createProtectedStorageKey } from '../persistentStorage/persistentStorageManager';
+import { reportMarkedStorageErrorsOnce } from '../persistentStorage/reportStorageErrorOnce';
 import type {
   CollectionOfflineOperationsConfig,
   CollectionPersistentStorageConfig,
@@ -1117,9 +1118,11 @@ export function createCollectionStore<
         unknown
       >({
         ...persistentStorageConfig,
-        onPersistentStorageError: resolveManagerFallback(
-          persistentStorageConfig.onPersistentStorageError,
-          storeManager.onPersistentStorageError,
+        onPersistentStorageError: reportMarkedStorageErrorsOnce(
+          resolveManagerFallback(
+            persistentStorageConfig.onPersistentStorageError,
+            storeManager.onPersistentStorageError,
+          ),
         ),
         offline: persistentStorageConfig.offline
           ? {
@@ -1344,7 +1347,8 @@ export function createCollectionStore<
                 return Object.hasOwn(store.state, itemKey) ? false : itemKey;
               });
               if (unloadedItemKeys.length > 0) {
-                await persistence.preloadItems(unloadedItemKeys);
+                // Reconciling needs the stored temp item, however slow storage is
+                await persistence.preloadItems(unloadedItemKeys, true);
               }
             },
             applyTempReconciliationFromAnotherTab: (
@@ -2141,13 +2145,16 @@ export function createCollectionStore<
     onSkipped?: () => void,
   ): void {
     // The unsent creations are only known once the queued work is read, e.g.
-    // for a screen mounted at startup
+    // for a screen mounted at startup. Storage that is too slow to answer
+    // does not hold back the fetch: see `waitForHydrationBeforeFetch`.
     if (offlineController && !offlineController.isHydrated()) {
       const schedule = () => {
         if (isDisposed) return;
         scheduleAutomaticFetchOfKnownItem(fetchType, payload, onSkipped);
       };
-      void offlineController.hydrateIfNeeded().then(schedule, schedule);
+      void offlineController
+        .waitForHydrationBeforeFetch()
+        .then(schedule, schedule);
       return;
     }
 

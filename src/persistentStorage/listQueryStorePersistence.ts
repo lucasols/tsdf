@@ -38,6 +38,7 @@ import {
 } from './compactListQueryLocalStorageEntry';
 import { createCompactLocalStorageEntry } from './compactLocalStorageEntry';
 import { isManagedLocalStorageEntryOfflineProtected } from './localStorageMetadata';
+import { getGlobalOfflineStatus } from './offline/sessionCoordinator';
 import { getSessionProtectedKeysSnapshot } from './offline/sessionProtectionRegistry';
 import type {
   AnyOfflineOperationDefinition,
@@ -63,6 +64,10 @@ import {
   keepEntriesWithinByteBudgetDuringIdle,
   removeAsyncMaintenanceEntriesIfUnchanged,
   serializeJsonForStorage,
+  awaitRestoreResults,
+  trackRestoreRead,
+  getRestoreDeadline,
+  withRestoreDeadline,
 } from './persistenceUtils';
 import { getDefaultMaxBytesForScope } from './persistentStorageDefaults';
 import {
@@ -271,8 +276,22 @@ type ListQueryPersistenceSetup<
   ): void;
   maybeHydrateItems(itemKeys: string[]): Promise<boolean[]>;
   maybeHydrateQueries(queryKeys: string[]): Promise<boolean[]>;
-  preloadItems(itemKeys: string[]): Promise<boolean[]>;
-  preloadQueries(queryKeys: string[]): Promise<boolean[]>;
+  /**
+   * Resolves after a few seconds at most, as a cache miss, for a fetch that
+   * waits for the cache: the read goes on, and restores what is still missing
+   * from the state when it answers. `waitForStorage` waits for the read
+   * however slow storage is, for callers that need what it holds (offline
+   * replay, pending offline items).
+   */
+  preloadItems(
+    itemKeys: string[],
+    waitForStorage?: boolean,
+  ): Promise<boolean[]>;
+  /** Waits for storage like `preloadItems`, with its queries' items. */
+  preloadQueries(
+    queryKeys: string[],
+    waitForStorage?: boolean,
+  ): Promise<boolean[]>;
   preloadItemsByDerivedQueryGroup(groupKeys: string[]): Promise<boolean[]>;
   getHydratedItemKeys(this: void): string[];
   getHydratedQueryKeys(this: void): string[];
@@ -742,6 +761,18 @@ export function setupListQueryPersistence<
 
   function isOfflineNetworkActive(): boolean {
     return isOfflineNetworkModeActiveSync(config.offline?.session.getConfig());
+  }
+
+  /**
+   * Whether the session is offline, for a restore still waiting for storage
+   * at its deadline: the status it already has, without running the app's
+   * network detection again.
+   */
+  function isOfflineAtRestoreDeadline(): boolean {
+    const sessionKey = config.offline?.session.getSessionKey() ?? false;
+    return (
+      sessionKey !== false && getGlobalOfflineStatus(sessionKey).isOfflineMode
+    );
   }
 
   function clearSaveTimer(): void {
@@ -2227,6 +2258,15 @@ export function setupListQueryPersistence<
       return false;
     }
 
+    // An item a fetch already put in the state (the restore's deadline
+    // passed) is not counted as restored: a save would otherwise remove its
+    // stored entry while the fetch has not loaded it, e.g. when the server is
+    // unreachable
+    const existingItemQuery = storeRef.state.itemQueries[itemKey];
+    if (existingItemQuery) {
+      return storeRef.state.items[itemKey] !== undefined;
+    }
+
     rememberHydratedItem(itemKey, cached, itemState, storedSizeBytes);
     // A restored item is stored as what it was restored from: the next save
     // doesn't have to serialize every restored item to find that out
@@ -2249,12 +2289,7 @@ export function setupListQueryPersistence<
       });
     }
 
-    if (storeRef.state.itemQueries[itemKey] !== undefined) {
-      return (
-        storeRef.state.itemQueries[itemKey] !== null &&
-        storeRef.state.items[itemKey] !== undefined
-      );
-    }
+    if (existingItemQuery === null) return false;
 
     // Frozen here, with the chunk the item was read in, instead of with all
     // the items of the restore when they are written to the store
@@ -2309,6 +2344,10 @@ export function setupListQueryPersistence<
    * A large restore is read in chunks, each one in its own task: reading and
    * validating thousands of items in one go blocks the main thread for
    * hundreds of milliseconds, while the user is trying to use the page.
+   *
+   * Only the items still missing from the state are restored: a fetch that
+   * stopped waiting for a slow read (`preloadItems`' deadline) may already
+   * have got newer data.
    */
   async function restorePersistedItems(
     itemKeys: string[],
@@ -2372,14 +2411,14 @@ export function setupListQueryPersistence<
     const currentGeneration = generation;
     let batch = itemPreloadBatch;
     if (batch === null) {
-      const batchKeys: string[] = [];
-      batch = {
-        itemKeys: batchKeys,
+      const newBatch: NonNullable<typeof itemPreloadBatch> = {
+        itemKeys: [],
         promise: Promise.resolve().then(() => {
-          if (itemPreloadBatch?.itemKeys === batchKeys) itemPreloadBatch = null;
-          return restorePersistedItems(batchKeys, currentGeneration);
+          if (itemPreloadBatch === newBatch) itemPreloadBatch = null;
+          return restorePersistedItems(newBatch.itemKeys, currentGeneration);
         }),
       };
+      batch = newBatch;
       itemPreloadBatch = batch;
     }
     batch.itemKeys.push(itemKey);
@@ -2391,33 +2430,39 @@ export function setupListQueryPersistence<
           pendingItemPreloads.delete(itemKey);
         }
       });
-    pendingItemPreloads.set(itemKey, promise);
+    pendingItemPreloads.set(itemKey, trackRestoreRead(promise));
     return promise;
   }
 
-  async function preloadItems(itemKeys: string[]): Promise<boolean[]> {
+  async function preloadItems(
+    itemKeys: string[],
+    waitForStorage = false,
+  ): Promise<boolean[]> {
     if (localStorageAdapter !== null) {
       return preloadLocalStorageItems(itemKeys);
     }
     const store = storeRef;
     if (!store) return itemKeys.map(() => false);
 
-    return Promise.all(
-      itemKeys.map((itemKey) => {
-        const existingItemQuery = store.state.itemQueries[itemKey];
-        // `itemLoadedFields` is optional metadata (absent for items persisted
-        // without it, where `inferFields` governs), so state presence is
-        // judged by the item and its query alone.
-        if (
-          existingItemQuery !== undefined &&
-          store.state.items[itemKey] !== undefined
-        ) {
-          return Promise.resolve(existingItemQuery !== null);
-        }
-        if (existingItemQuery === null) return Promise.resolve(false);
+    const results = itemKeys.map((itemKey) => {
+      const existingItemQuery = store.state.itemQueries[itemKey];
+      // `itemLoadedFields` is optional metadata (absent for items persisted
+      // without it, where `inferFields` governs), so state presence is
+      // judged by the item and its query alone.
+      if (
+        existingItemQuery !== undefined &&
+        store.state.items[itemKey] !== undefined
+      ) {
+        return existingItemQuery !== null;
+      }
+      if (existingItemQuery === null) return false;
 
-        return preloadAsyncItem(itemKey);
-      }),
+      return preloadAsyncItem(itemKey);
+    });
+    return awaitRestoreResults(
+      results,
+      waitForStorage,
+      isOfflineAtRestoreDeadline,
     );
   }
 
@@ -2425,6 +2470,10 @@ export function setupListQueryPersistence<
    * Reads queries from async storage and restores the valid ones with their
    * items: one read for the queries, one for the items of all of them, and
    * one store update for each. Resolves with the keys of the available ones.
+   *
+   * Only the queries still missing from the state are restored, like their
+   * items: a fetch that stopped waiting for a slow read (`preloadQueries`'
+   * deadline) may already have got newer data.
    */
   async function restorePersistedQueries(
     queryKeys: string[],
@@ -2439,7 +2488,11 @@ export function setupListQueryPersistence<
     }
     const activeStore = storeRef;
     const persistedQueries: Array<
-      [string, ParsedPersistedListQueryData<QueryPayload>]
+      [
+        string,
+        ParsedPersistedListQueryData<QueryPayload>,
+        PersistedListQueryData,
+      ]
     > = [];
     const itemKeys = new Set<string>();
 
@@ -2456,23 +2509,27 @@ export function setupListQueryPersistence<
         continue;
       }
 
-      rememberHydratedQuery(queryKey, cached);
-      persistedQueries.push([queryKey, persistedQuery]);
+      persistedQueries.push([queryKey, persistedQuery, cached]);
       for (const itemKey of persistedQuery.items) itemKeys.add(itemKey);
     }
     if (persistedQueries.length === 0) return availableQueryKeys;
 
-    await preloadItems([...itemKeys]);
+    // The deadline of a fetch waiting for the queries covers their items too
+    await preloadItems([...itemKeys], true);
     if (currentGeneration !== generation || activeStore !== storeRef) {
       return availableQueryKeys;
     }
 
     const state = activeStore.state;
     let queries = state.queries;
-    for (const [queryKey, persistedQuery] of persistedQueries) {
+    for (const [queryKey, persistedQuery, cached] of persistedQueries) {
       availableQueryKeys.add(queryKey);
+      // A query a fetch already put in the state (its deadline passed) is not
+      // counted as restored: a save would otherwise remove its stored entry
+      // while the fetch has not loaded it, e.g. when the server is unreachable
       if (state.queries[queryKey] !== undefined) continue;
 
+      rememberHydratedQuery(queryKey, cached);
       const filteredItemKeys = persistedQuery.items.filter(
         (itemKey) =>
           state.items[itemKey] !== undefined &&
@@ -2550,12 +2607,33 @@ export function setupListQueryPersistence<
         }
       });
 
-    pendingQueryPreloads.set(queryKey, promise);
+    pendingQueryPreloads.set(queryKey, trackRestoreRead(promise));
     return promise;
   }
 
-  async function preloadQueries(queryKeys: string[]): Promise<boolean[]> {
-    return Promise.all(queryKeys.map((queryKey) => preloadQuery(queryKey)));
+  async function preloadQueries(
+    queryKeys: string[],
+    waitForStorage = false,
+  ): Promise<boolean[]> {
+    if (localStorageAdapter !== null) {
+      return Promise.all(queryKeys.map((queryKey) => preloadQuery(queryKey)));
+    }
+
+    return awaitRestoreResults(
+      queryKeys.map((queryKey) => {
+        if (storeRef?.state.queries[queryKey] !== undefined) return true;
+        const result = preloadQuery(queryKey);
+        const sharedRead = pendingQueryPreloads.get(queryKey);
+        if (sharedRead === undefined) return result;
+        // The shared read itself, whose deadline started with it, rather than
+        // the promise of this call, which fails with it: the caller is told
+        // through the shared read
+        result.catch(() => {});
+        return sharedRead;
+      }),
+      waitForStorage,
+      isOfflineAtRestoreDeadline,
+    );
   }
 
   async function preloadItemsByDerivedQueryGroup(
@@ -2618,16 +2696,23 @@ export function setupListQueryPersistence<
 
           if (itemKeys.length === 0) return false;
 
-          const results = await preloadItems(itemKeys);
+          // The deadline below covers the listing and the items
+          const results = await preloadItems(itemKeys, true);
           return results.some(Boolean);
         })(),
       );
     }
 
-    return Promise.all(
-      groupKeys.map(
-        (groupKey) => resultsByGroupKey.get(groupKey) ?? Promise.resolve(false),
+    return withRestoreDeadline(
+      Promise.all(
+        groupKeys.map(
+          (groupKey) =>
+            resultsByGroupKey.get(groupKey) ?? Promise.resolve(false),
+        ),
       ),
+      () => groupKeys.map(() => false),
+      localStorageAdapter === null ? getRestoreDeadline() : null,
+      isOfflineAtRestoreDeadline,
     );
   }
 
@@ -2636,7 +2721,7 @@ export function setupListQueryPersistence<
   }
 
   async function maybeHydrateQueries(queryKeys: string[]): Promise<boolean[]> {
-    return Promise.all(queryKeys.map((queryKey) => preloadQuery(queryKey)));
+    return preloadQueries(queryKeys);
   }
 
   async function evictStoredQueries(

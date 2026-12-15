@@ -5,7 +5,10 @@ import {
   type TSDFDebugLogger,
   type TSDFPersistentStorageDebugOperation,
 } from '../debug';
-import { scheduleAsyncStorageStartupCleanup } from './asyncStorageAdapter';
+import {
+  clearAllAsyncStorageReadCaches,
+  scheduleAsyncStorageStartupCleanup,
+} from './asyncStorageAdapter';
 import {
   parsePersistedAsyncNamespaceKind,
   serializeProtectedRef,
@@ -16,11 +19,13 @@ import {
   type CompactLocalStorageEntryValue,
 } from './compactLocalStorageEntry';
 import { DOCUMENT_PERSISTED_ENTRY_KEY } from './documentEntryKey';
+import { moveIndexedDbStorageToFreshDatabases } from './indexedDbRecoveryState';
 import {
   getManagedLocalStorageRuntimeConfig,
   handleManagedLocalStorageBackgroundError,
   isLocalStorageQuotaWritesDisabled,
   isManagedLocalStorageEntryOfflineProtected,
+  removeAllManagedLocalStorageEntries,
   resetManagedLocalStorageState,
   setManagedLocalStorageEntryOfflineProtected,
   takePendingQuotaWritesDisabledError,
@@ -29,7 +34,13 @@ import {
 import { getSessionProtectedKeysSnapshot } from './offline/sessionProtectionRegistry';
 import type { OfflineSessionConfig } from './offline/types';
 import { clearRegisteredOfflineUploadStorage } from './offlineUploadRegistry';
+import {
+  getNavigatorStorageDirectoryIfAvailable,
+  OPFS_ROOT_DIR,
+  OPFS_UPLOADS_ROOT_DIR,
+} from './opfsHelpers';
 import { getSerializedStringSize } from './persistenceUtils';
+import { markPersistentStorageReset } from './persistentStorageResetState';
 import {
   createIdleCleanupContext,
   INITIAL_MAINTENANCE_CLEANUP_DELAY_MS,
@@ -2660,22 +2671,31 @@ export async function clearSessionStorage(
   sessionKey: string,
   adapter: StorageAdapter,
 ): Promise<void> {
-  if (adapter === 'local-sync') {
-    localPersistentStorage.clearSession(sessionKey);
-  } else {
-    await adapter.clearSession(sessionKey);
-    await runLocalStorageMutation(() => {
-      const sessionOfflineStatusKey = getStorageKey(
-        sessionKey,
-        OFFLINE_SESSION_STATUS_STORE_NAME,
-      );
-      localPersistentStorage.clearManifest(
-        localPersistentStorage.getManifestKeyForSingle(sessionOfflineStatusKey),
-      );
-    });
+  try {
+    if (adapter === 'local-sync') {
+      localPersistentStorage.clearSession(sessionKey);
+    } else {
+      // The rest is cleared even when the adapter fails, e.g. an IndexedDB
+      // given up on after it stopped responding
+      try {
+        await adapter.clearSession(sessionKey);
+      } finally {
+        await runLocalStorageMutation(() => {
+          const sessionOfflineStatusKey = getStorageKey(
+            sessionKey,
+            OFFLINE_SESSION_STATUS_STORE_NAME,
+          );
+          localPersistentStorage.clearManifest(
+            localPersistentStorage.getManifestKeyForSingle(
+              sessionOfflineStatusKey,
+            ),
+          );
+        });
+      }
+    }
+  } finally {
+    await clearRegisteredOfflineUploadStorage(sessionKey);
   }
-
-  await clearRegisteredOfflineUploadStorage(sessionKey);
 }
 
 /**
@@ -2692,7 +2712,9 @@ export async function clearAllSessionStorage(
     opfsPersistentStorage,
   } = await import('./asyncStorageAdapters');
 
-  await Promise.all([
+  // Every cleanup runs to its end before a failure is thrown, e.g. the
+  // staged files are removed when IndexedDB was given up on
+  const results = await Promise.allSettled([
     clearSessionStorage(sessionKey, 'local-sync'),
     clearSessionStorage(sessionKey, opfsPersistentStorage),
     clearSessionStorage(sessionKey, indexedDbPersistentStorage),
@@ -2700,6 +2722,80 @@ export async function clearAllSessionStorage(
     // whose offline session was created since the page loaded
     opfsOfflineUploadAdapter.clearSession(sessionKey),
   ]);
+  for (const result of results) {
+    if (result.status === 'rejected') throw result.reason;
+  }
+}
+
+/** How long `resetPersistentStorage` waits for OPFS to remove its files. */
+const RESET_OPFS_TIMEOUT_MS = 3_000;
+
+async function removeOpfsDirectory(name: string): Promise<void> {
+  try {
+    const root = await getNavigatorStorageDirectoryIfAvailable();
+    await root?.removeEntry(name, { recursive: true });
+  } catch {
+    // Absent, or OPFS is unavailable: nothing to remove
+  }
+}
+
+/**
+ * Deletes everything TSDF stored on the device, in every session, for a
+ * manual "reset local data" action: the cached data and the offline queues
+ * of the stores using `'local-sync'`, the built-in IndexedDB adapters or
+ * `opfsPersistentStorage`, and the files staged with
+ * `opfsOfflineUploadAdapter`. Custom adapters (`createAsyncStorageAdapter`)
+ * and custom upload adapters are not reached: their data is the app's to
+ * clear.
+ *
+ * Works when IndexedDB stopped responding, or is only slow: nothing waits
+ * for IndexedDB. The device moves to fresh IndexedDB databases, and the
+ * previous ones are deleted in the background, also on later page loads
+ * until it succeeds. IndexedDB disabled on the device after it stopped
+ * responding is tried again. OPFS is given at most 3 seconds to remove its
+ * files; what it could not remove by then stays, cached data until the
+ * regular expiry and offline queues until they are sent.
+ *
+ * Changes that were not sent yet are lost, those queued offline included.
+ * To ask the user first, check the offline work of each session, e.g.
+ * `getGlobalOfflineEntities(sessionKey)` (entities with `pendingMutations`
+ * or that require a resolution) and the store manager's
+ * `getOfflineUploads()`. Only what this page has read is known: on an
+ * IndexedDB that does not answer, the queue of an earlier page load may not
+ * be readable at all.
+ *
+ * Reload the page right after it settles. Until then, every persistence read
+ * of the page misses and every write is dropped, so nothing of before the
+ * reset is written back; offline changes made meanwhile are kept in memory
+ * only, which holds the store manager's `blockWindowClose`. Other tabs keep
+ * the state they hold and should be reloaded too.
+ *
+ * Only `localStorage` keys TSDF owns are removed (those starting with
+ * `tsdf.`), so the app's own keys, e.g. a login token, are kept. IndexedDB
+ * databases of custom adapters (`createIndexedDbPersistentStorage({
+ * databaseName })`) are covered when the adapter was created in the page, or
+ * when it stopped responding on this device before.
+ */
+export async function resetPersistentStorage(): Promise<void> {
+  // First, so no write of the page lands after the data is removed
+  markPersistentStorageReset();
+  clearAllAsyncStorageReadCaches();
+  // Before the IndexedDB recovery state is written, so a `localStorage` full
+  // of TSDF data has room for it
+  removeAllManagedLocalStorageEntries();
+  moveIndexedDbStorageToFreshDatabases();
+
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    Promise.all([
+      removeOpfsDirectory(OPFS_ROOT_DIR),
+      removeOpfsDirectory(OPFS_UPLOADS_ROOT_DIR),
+    ]),
+    new Promise<void>((resolve) => {
+      timeoutId = setTimeout(resolve, RESET_OPFS_TIMEOUT_MS);
+    }),
+  ]);
+  clearTimeout(timeoutId);
 }
 
 /** Touches requested since the last flush, keyed by payload key. */

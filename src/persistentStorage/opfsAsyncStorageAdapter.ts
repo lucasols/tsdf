@@ -16,7 +16,6 @@ import {
   decodePathSegment,
   encodePathSegment,
   joinPath,
-  OPFS_ROOT_DIR,
   parseFileNameInfo,
   resolveHashedPayloadRecordKeyFromValue,
 } from './opfsFileNaming';
@@ -25,7 +24,9 @@ import {
   getFileHandleIfExists,
   getNavigatorStorageDirectory,
   getNavigatorStorageDirectoryIfAvailable,
+  OPFS_ROOT_DIR,
 } from './opfsHelpers';
+import { getPersistentStorageResetError } from './persistentStorageResetState';
 import type {
   AsyncStorageDiscoveredScope,
   AsyncStorageDriver,
@@ -792,6 +793,8 @@ export class OpfsAsyncStorageDriver implements AsyncStorageDriver {
    * stored there either way.
    */
   async #getExistingRootDir(): Promise<FileSystemDirectoryHandle | null> {
+    // Nothing is read or listed from a storage the app reset
+    if (getPersistentStorageResetError() !== null) return null;
     if (this.#rootDirPromise !== null) return this.#rootDirPromise;
 
     const navigatorRoot = await getNavigatorStorageDirectoryIfAvailable();
@@ -804,6 +807,9 @@ export class OpfsAsyncStorageDriver implements AsyncStorageDriver {
   }
 
   async #getRootDir(): Promise<FileSystemDirectoryHandle> {
+    // Nothing of before the reset is written back
+    const resetError = getPersistentStorageResetError();
+    if (resetError !== null) throw resetError;
     if (this.#rootDirPromise === null) {
       this.#rootDirPromise = (async () => {
         const navigatorRoot = await getNavigatorStorageDirectory();

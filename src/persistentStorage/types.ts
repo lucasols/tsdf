@@ -399,6 +399,8 @@ export type PersistentStorageBaseConfig<TFinal, TStorage = unknown> = {
   /**
    * Called when a storage write operation fails (e.g. quota exceeded, OPFS write error).
    * Use this to log or report persistence failures to your error tracking service.
+   * A storage given up on for the rest of the page (IndexedDB that stopped
+   * responding) is reported once, not on every later operation.
    */
   onPersistentStorageError?: PersistentStorageErrorHandler | null;
 };

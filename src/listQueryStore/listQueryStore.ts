@@ -71,6 +71,7 @@ import {
   createProtectedStorageKey,
   isOfflineNetworkModeActiveSync,
 } from '../persistentStorage/persistentStorageManager';
+import { reportMarkedStorageErrorsOnce } from '../persistentStorage/reportStorageErrorOnce';
 import type {
   ListQueryOfflineOperationsConfig,
   ListQueryPersistentStorageConfig,
@@ -1657,9 +1658,11 @@ export function createListQueryStore<
         unknown
       >({
         ...persistentStorageConfig,
-        onPersistentStorageError: resolveManagerFallback(
-          persistentStorageConfig.onPersistentStorageError,
-          storeManager.onPersistentStorageError,
+        onPersistentStorageError: reportMarkedStorageErrorsOnce(
+          resolveManagerFallback(
+            persistentStorageConfig.onPersistentStorageError,
+            storeManager.onPersistentStorageError,
+          ),
         ),
         offline: persistentStorageConfig.offline
           ? {
@@ -2152,9 +2155,10 @@ export function createListQueryStore<
 
   async function preloadQueriesFromPersistentStorage(
     queryKeys: string[],
+    waitForStorage = false,
   ): Promise<boolean[]> {
     if (!persistence) return queryKeys.map(() => false);
-    const results = await persistence.preloadQueries(queryKeys);
+    const results = await persistence.preloadQueries(queryKeys, waitForStorage);
     const preloadedQueryKeys = queryKeys.filter(
       (_key, index) => results[index],
     );
@@ -3099,11 +3103,14 @@ export function createListQueryStore<
     const loadQueries = async (): Promise<void> => {
       await savedQueriesMatch;
       if (unloadedQueryKeys.size === 0) return;
-      await preloadQueriesFromPersistentStorage([...unloadedQueryKeys]);
+      await preloadQueriesFromPersistentStorage([...unloadedQueryKeys], true);
     };
 
     return Promise.all([
-      unloadedItemKeys.length > 0 && persistence.preloadItems(unloadedItemKeys),
+      // Reconciling needs the stored temp items and the queries listing them,
+      // however slow storage is
+      unloadedItemKeys.length > 0 &&
+        persistence.preloadItems(unloadedItemKeys, true),
       loadQueries(),
     ]);
   }
@@ -4008,8 +4015,9 @@ export function createListQueryStore<
       store,
       registerActiveStandaloneItems,
       touchItems,
+      // A miss means the pending item was deleted: storage is waited for
       persistence?.preloadItems
-        ? (itemKeys) => persistence.preloadItems(itemKeys)
+        ? (itemKeys) => persistence.preloadItems(itemKeys, true)
         : undefined,
       !!persistence && !persistence.hasAsyncPreload,
       persistence?.readHydratedItem,
@@ -4315,7 +4323,8 @@ export function createListQueryStore<
     onSkipped?: () => void,
   ): ScheduleFetchResults {
     // The unsent creations are only known once the queued work is read, e.g.
-    // for a screen mounted at startup
+    // for a screen mounted at startup. Storage that is too slow to answer
+    // does not hold back the fetch: see `waitForHydrationBeforeFetch`.
     if (offlineController && !offlineController.isHydrated()) {
       const schedule = () => {
         if (isDisposed) return;
@@ -4326,7 +4335,9 @@ export function createListQueryStore<
           onSkipped,
         );
       };
-      void offlineController.hydrateIfNeeded().then(schedule, schedule);
+      void offlineController
+        .waitForHydrationBeforeFetch()
+        .then(schedule, schedule);
       return 'scheduled';
     }
 

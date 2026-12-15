@@ -12,10 +12,10 @@ import {
   decodePathSegment,
   encodePathSegment,
   joinPath,
-  OPFS_ROOT_DIR,
   parseFileNameInfo,
   resolveHashedPayloadRecordKeyFromValue,
 } from '../../src/persistentStorage/opfsFileNaming';
+import { OPFS_ROOT_DIR } from '../../src/persistentStorage/opfsHelpers';
 import { getSerializedStringSize } from '../../src/persistentStorage/persistenceUtils';
 import type {
   AsyncStorageNamespaceScope,

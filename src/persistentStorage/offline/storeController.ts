@@ -30,6 +30,7 @@ import type {
   OfflineDirectMutationContext,
   OfflineMutationUploadsInput,
 } from '../offlineUploadTypes';
+import { getRestoreDeadline, withRestoreDeadline } from '../persistenceUtils';
 import { createPersistentStorageNamespaceHandle } from '../persistentStorageManager';
 import {
   OFFLINE_CONFLICT_STORAGE_ENTRY_PREFIX,
@@ -548,6 +549,11 @@ export type OfflineStoreController<
   dispose: () => void;
   hydrateIfNeeded: () => Promise<void>;
   /**
+   * `hydrateIfNeeded` for a fetch about to start: waits for the read at most
+   * until its restore deadline.
+   */
+  waitForHydrationBeforeFetch: () => Promise<void>;
+  /**
    * Whether the queued work of the current session was read from storage, so
    * the store knows its offline entities (e.g. its unsent creations). Always
    * true without a session, since there is no queued work.
@@ -640,6 +646,12 @@ export function createOfflineStoreController<
   let replayRetryTimer: ReturnType<typeof setTimeout> | null = null;
   let hydratedSessionKey: string | null = null;
   let hydratedPromise: Promise<void> | null = null;
+  /**
+   * Until when a fetch waits for the read of the queued work in progress, see
+   * `waitForHydrationBeforeFetch`. Set while `hydratedPromise` is.
+   */
+  let hydrationFetchDeadline: { at: number; isOffline: () => boolean } | null =
+    null;
   let releaseReplayLock: (() => void) | null = null;
   let heldReplayLockName: string | null = null;
   let replayLockReleaseTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1113,6 +1125,7 @@ export function createOfflineStoreController<
     publishedCreationResolutionIds = '';
     hydratedSessionKey = null;
     hydratedPromise = null;
+    hydrationFetchDeadline = null;
   }
 
   function dispose(): void {
@@ -1487,6 +1500,10 @@ export function createOfflineStoreController<
     if (hydratedSessionKey === current.sessionKey) return;
     if (hydratedPromise) return hydratedPromise;
 
+    hydrationFetchDeadline = {
+      at: getRestoreDeadline(),
+      isOffline: () => current.session.getStatus().isOfflineMode,
+    };
     hydratedPromise = (async () => {
       const [loadedQueueEntries, loadedResolutionEntries] = await Promise.all([
         loadNamespaceRecords(current.queueNamespace),
@@ -1531,9 +1548,31 @@ export function createOfflineStoreController<
       refreshDerivedState(current);
     })().finally(() => {
       hydratedPromise = null;
+      hydrationFetchDeadline = null;
     });
 
     return hydratedPromise;
+  }
+
+  /**
+   * Waits for the queued work to be read before a fetch, at most until the
+   * restore deadline of that read (see `withRestoreDeadline`): storage that
+   * stopped responding must not hold back the network. A read that answers
+   * later is still applied: its changes are marked as pending and replayed,
+   * and the fetched data shows them once they are sent and revalidated. Until
+   * then a fetch can start for an unsent creation, and fetched data can hide
+   * the queued changes.
+   */
+  function waitForHydrationBeforeFetch(): Promise<void> {
+    const hydration = hydrateIfNeeded();
+    const deadline = hydrationFetchDeadline;
+    if (deadline === null) return hydration;
+    return withRestoreDeadline(
+      hydration,
+      () => undefined,
+      deadline.at,
+      deadline.isOffline,
+    );
   }
 
   /**
@@ -6728,7 +6767,7 @@ export function createOfflineStoreController<
   }
 
   async function prepareForFetch(): Promise<void> {
-    await hydrateIfNeeded();
+    await waitForHydrationBeforeFetch();
     const current = ensureActiveSession();
     if (!current) return;
     await current.session.refreshNetworkState();
@@ -6737,6 +6776,7 @@ export function createOfflineStoreController<
   return {
     dispose,
     hydrateIfNeeded,
+    waitForHydrationBeforeFetch,
     isHydrated: () => {
       const sessionKey = offlineSession.getSessionKey();
       return sessionKey === false || hydratedSessionKey === sessionKey;

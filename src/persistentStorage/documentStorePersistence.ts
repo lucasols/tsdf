@@ -1,6 +1,7 @@
 import type { Store } from 't-state';
 import type { DocumentStoreState } from '../documentStore';
 import type { ValidStoreState } from '../utils/storeShared';
+import { getGlobalOfflineStatus } from './offline/sessionCoordinator';
 import type { AnyOfflineOperationDefinition } from './offline/types';
 import {
   convertStoreDataForPersistence,
@@ -8,6 +9,11 @@ import {
   parsePersistedDocumentData,
   parsePersistedStoreData,
 } from './parsePersistedData';
+import {
+  getRestoreDeadline,
+  trackRestoreRead,
+  withRestoreDeadline,
+} from './persistenceUtils';
 import {
   assertValidPersistentStoreName,
   createPersistentStorageDebugContext,
@@ -144,6 +150,18 @@ export function setupDocumentPersistence<
     return isOfflineNetworkModeActiveSync(config.offline?.session.getConfig());
   }
 
+  /**
+   * Whether the session is offline, for a restore still waiting for storage
+   * at its deadline: the status it already has, without running the app's
+   * network detection again.
+   */
+  function isOfflineAtRestoreDeadline(): boolean {
+    const sessionKey = config.offline?.session.getSessionKey() ?? false;
+    return (
+      sessionKey !== false && getGlobalOfflineStatus(sessionKey).isOfflineMode
+    );
+  }
+
   function readSyncHydratedDocumentData(): State | null {
     if (localStorageAdapter === null) return null;
 
@@ -223,12 +241,33 @@ export function setupDocumentPersistence<
     };
   }
 
+  /**
+   * Resolves after a few seconds at most, for a fetch that waits for the
+   * cache: the read goes on, and restores the document when it answers if the
+   * store still has nothing, so it never replaces fetched data.
+   */
   async function preloadPersistentStorage(): Promise<void> {
-    if (localStorageAdapter !== null || !storeRef) return;
+    if (localStorageAdapter !== null) return;
+    const read = readPersistentStorage();
+    if (read === null) return;
+
+    return withRestoreDeadline(
+      read,
+      () => undefined,
+      getRestoreDeadline([read]),
+      isOfflineAtRestoreDeadline,
+    );
+  }
+
+  /** The restore of the document, `null` when there is nothing to restore. */
+  function readPersistentStorage(): Promise<void> | null {
     if (preloadPromise) return preloadPromise;
+    if (!storeRef) return null;
 
     const currentState = storeRef.state;
-    if (currentState.status !== 'idle' || currentState.data !== null) return;
+    if (currentState.status !== 'idle' || currentState.data !== null) {
+      return null;
+    }
 
     const currentGeneration = generation;
     preloadPromise = handle
@@ -265,7 +304,7 @@ export function setupDocumentPersistence<
         }
       });
 
-    return preloadPromise;
+    return trackRestoreRead(preloadPromise);
   }
 
   async function maybeHydrateFromStorage(): Promise<void> {

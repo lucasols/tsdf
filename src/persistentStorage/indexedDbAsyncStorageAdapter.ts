@@ -25,7 +25,24 @@ import {
   parseProtectedRef,
   serializeProtectedRef,
 } from './asyncStorageShared';
+import {
+  DEFAULT_INDEXED_DB_NAME,
+  deleteAbandonedDatabases,
+  getCurrentDatabaseName,
+  getGenerationDatabaseName,
+  INDEXED_DB_DISABLED_AFTER_REPEATED_STALLS_MS,
+  INDEXED_DB_STALL_COUNT_RESET_MS,
+  type IndexedDbRecoveryState,
+  isGenerationDatabaseName,
+  readIndexedDbRecoveryState,
+  registerPageIndexedDbAdapter,
+  __resetPageIndexedDbAdaptersForTests,
+  writeIndexedDbRecoveryState,
+} from './indexedDbRecoveryState';
 import { serializeJsonForStorage } from './persistenceUtils';
+import { getPersistentStorageResetError } from './persistentStorageResetState';
+import { markStorageErrorReportedOnce } from './reportStorageErrorOnce';
+import { scheduleIdleCleanup } from './scheduleIdleCleanup';
 import type {
   AsyncStorageAdapter,
   AsyncStorageDiscoveredScope,
@@ -39,7 +56,6 @@ import type {
   AsyncStorageNamespaceStaticPolicy,
 } from './types';
 
-const DEFAULT_INDEXED_DB_NAME = 'tsdf-persistent-storage-compact-alpha-reset';
 const INDEXED_DB_VERSION = 1;
 const INDEXED_DB_ENTRY_STORE = 'entries';
 const INDEXED_DB_NAMESPACE_POLICY_STORE = 'namespacePolicies';
@@ -198,6 +214,33 @@ class IndexedDbStallWatch {
       reject(error);
     }
   };
+}
+
+/**
+ * Base database names given up on in this page after their database stopped
+ * responding, with the error every later operation fails with, until `until`
+ * (the end of the device's pause after repeated stalls, else the rest of the
+ * page). Shared by every adapter of the page, so none opens a fresh database
+ * in a page where IndexedDB already stopped responding, and the app hears
+ * about it once.
+ */
+const givenUpIndexedDbDatabases = new Map<
+  string,
+  { error: Error; until: number }
+>();
+
+/**
+ * Test-only: forgets what the page gave up on, as a page reload does. Prefer
+ * `resetSessionForTests()` from `tests/utils/resetSessionForTests.ts`.
+ */
+export function __resetGivenUpIndexedDbDatabasesForTests(): void {
+  if (!import.meta.env.TEST) {
+    throw new Error(
+      '[tsdf] __resetGivenUpIndexedDbDatabasesForTests is test-only',
+    );
+  }
+  givenUpIndexedDbDatabases.clear();
+  __resetPageIndexedDbAdaptersForTests();
 }
 
 type IndexedDbManagedMetadataRecord = {
@@ -819,6 +862,19 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
 
   #database: IDBDatabase | null = null;
   #databasePromise: Promise<IDBDatabase> | null = null;
+  /**
+   * Set once IndexedDB is given up on, until `#unavailableUntil`: every
+   * operation fails right away with it, instead of stalling again. For the
+   * rest of the page after a stall, until the end of the device's pause after
+   * repeated stalls.
+   */
+  #unavailableError: Error | null = null;
+  #unavailableUntil = Infinity;
+  #scheduledAbandonedDatabasesDelete = false;
+  /** Name of the database the last connection was opened to. */
+  #openedDatabaseName: string;
+  /** When the page that uses this adapter loaded, for `#giveUpAfterStall`. */
+  readonly #createdAt = Date.now();
   readonly #instrumentation: IndexedDbDriverInstrumentation | undefined;
 
   readonly databaseName: string;
@@ -830,7 +886,14 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
   ) {
     this.databaseName = databaseName;
     this.storageId = `indexedDb:${databaseName}`;
+    this.#openedDatabaseName = databaseName;
     this.#instrumentation = instrumentation;
+    registerPageIndexedDbAdapter(this);
+  }
+
+  /** Closes the connection once the page's persistent storage was reset. */
+  releaseConnection(): void {
+    this.#getUnavailableError();
   }
 
   async get(scope: AsyncStorageNamespaceScope, key: string): Promise<unknown> {
@@ -989,13 +1052,39 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
    * before 126).
    */
   async hasStorage(): Promise<boolean> {
+    if (this.#getUnavailableError() !== null) return false;
     if (this.#databasePromise !== null) return true;
+    const recoveryState = readIndexedDbRecoveryState(this.databaseName);
+    // Also on pages that open no connection, e.g. signed out ones
+    this.#scheduleAbandonedDatabasesDelete(recoveryState);
+    const databaseName = getCurrentDatabaseName(
+      this.databaseName,
+      recoveryState,
+    );
+    if (databaseName === null) return false;
     // Typed as optional: the DOM types assume every browser has it
     const factory: { databases?: IDBFactory['databases'] } = indexedDB;
     if (factory.databases === undefined) return false;
 
     const databases = await indexedDB.databases();
-    return databases.some(({ name }) => name === this.databaseName);
+    // Databases left from another generation, e.g. the app cleared
+    // `localStorage` and with it the device's recovery state, so nothing
+    // else would ever delete them
+    const strayDatabaseNames = databases.flatMap(({ name }) =>
+      name !== undefined &&
+      name !== databaseName &&
+      // Those are deleted already, see `#scheduleAbandonedDatabasesDelete`
+      recoveryState?.p?.includes(name) !== true &&
+      isGenerationDatabaseName(this.databaseName, name)
+        ? [name]
+        : [],
+    );
+    if (strayDatabaseNames.length > 0) {
+      scheduleIdleCleanup(() =>
+        deleteAbandonedDatabases(this.databaseName, strayDatabaseNames),
+      );
+    }
+    return databases.some(({ name }) => name === databaseName);
   }
 
   async listKeys(scope: AsyncStorageNamespaceScope): Promise<string[]> {
@@ -2107,12 +2196,35 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
       return this.#databasePromise;
     }
 
+    // Read on every new connection, so a tab follows a switch to a fresh
+    // database that another tab made after a stall.
+    const recoveryState = readIndexedDbRecoveryState(this.databaseName);
+    const databaseName = getCurrentDatabaseName(
+      this.databaseName,
+      recoveryState,
+    );
+    if (databaseName === null) {
+      // Turned off on this device after repeated stalls, already reported:
+      // tried again once that is over, also in a page that stays open
+      throw this.#giveUp(
+        markStorageErrorReportedOnce(
+          new Error(
+            'IndexedDB persistence is disabled on this device after IndexedDB stopped responding.',
+          ),
+          true,
+        ),
+        recoveryState?.u,
+      );
+    }
+    this.#scheduleAbandonedDatabasesDelete(recoveryState);
+    this.#openedDatabaseName = databaseName;
+
     const opening = new Promise<IDBDatabase>((resolve, reject) => {
-      const request = indexedDB.open(this.databaseName, INDEXED_DB_VERSION);
+      const request = indexedDB.open(databaseName, INDEXED_DB_VERSION);
       // Also bounds a request left pending by `blocked`, which needs no
       // handler of its own: it only means another connection has not closed
       // yet, and the request still succeeds once it does.
-      const watch = new IndexedDbStallWatch(this.databaseName, null);
+      const watch = new IndexedDbStallWatch(databaseName, null);
       watch.rejecters.push(reject);
       request.onupgradeneeded = () => {
         watch.progressed();
@@ -2152,8 +2264,14 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
         watch.stop();
         const database = request.result;
         if (this.#databasePromise !== opening) {
-          // Given up on as stalled: nobody is waiting for this connection.
+          // Given up on, as stalled by its watch (which already rejected it)
+          // or with the whole database, while operations may still wait for
+          // it: they fail like the ones that come after.
           database.close();
+          reject(
+            this.#unavailableError ??
+              new Error('IndexedDB connection was given up on.'),
+          );
           return;
         }
 
@@ -2199,16 +2317,166 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
     run: (database: IDBDatabase) => Promise<T>,
     isRetry = false,
   ): Promise<T> {
+    const unavailableError = this.#getUnavailableError();
+    if (unavailableError !== null) throw unavailableError;
+
     let database: IDBDatabase | undefined;
+    let databaseName = this.databaseName;
     try {
-      database = await this.#getDatabase();
+      const opening = this.#getDatabase();
+      // Set by `#getDatabase` before it waits for anything
+      databaseName = this.#openedDatabaseName;
+      database = await opening;
       return await run(database);
     } catch (error) {
       if (!isIndexedDbConnectionError(error)) throw error;
+      // Given up on meanwhile, e.g. by another operation that stalled: its
+      // connection was closed under this one, which was already reported
+      const givenUpError = this.#getUnavailableError();
+      if (givenUpError !== null) throw givenUpError;
       if (database !== undefined) this.#dropDatabase(database);
-      if (isRetry) throw error;
-      return this.#withConnection(run, true);
+      if (!isRetry) return this.#withConnection(run, true);
+      if (error instanceof Error && error.name === 'TimeoutError') {
+        throw this.#giveUpAfterStall(databaseName);
+      }
+      throw error;
     }
+  }
+
+  /**
+   * The error operations fail with right away while IndexedDB is given up on,
+   * by this adapter or by another one of the page on the same database, even
+   * one that still has a connection open.
+   */
+  #getUnavailableError(): Error | null {
+    const resetError = getPersistentStorageResetError();
+    if (resetError !== null) {
+      return this.#unavailableError === resetError
+        ? resetError
+        : this.#giveUp(resetError);
+    }
+    if (
+      this.#unavailableError !== null &&
+      Date.now() >= this.#unavailableUntil
+    ) {
+      // The device's pause after repeated stalls is over
+      this.#unavailableError = null;
+    }
+    if (this.#unavailableError !== null) return this.#unavailableError;
+
+    const givenUp = givenUpIndexedDbDatabases.get(this.databaseName);
+    if (givenUp === undefined) return null;
+    if (Date.now() >= givenUp.until) {
+      givenUpIndexedDbDatabases.delete(this.databaseName);
+      return null;
+    }
+    return this.#giveUp(givenUp.error, givenUp.until);
+  }
+
+  #scheduleAbandonedDatabasesDelete(
+    recoveryState: IndexedDbRecoveryState | null,
+  ): void {
+    if (
+      recoveryState?.p === undefined ||
+      this.#scheduledAbandonedDatabasesDelete
+    ) {
+      return;
+    }
+    this.#scheduledAbandonedDatabasesDelete = true;
+    const abandonedDatabaseNames = recoveryState.p;
+    scheduleIdleCleanup(() =>
+      deleteAbandonedDatabases(this.databaseName, abandonedDatabaseNames),
+    );
+  }
+
+  /**
+   * IndexedDB stopped responding, even on a new connection: it is given up on
+   * for the rest of the page, so later operations fail right away instead of
+   * stalling again, and the device remembers it. The next page load tries
+   * the same database again, since a stall is often temporary. If it stalls
+   * again (within a week), the database may be stuck or damaged: the next
+   * page load opens a fresh one. If a fresh one stalls too, the browser's
+   * whole IndexedDB is probably hung, and persistence stays off on the device
+   * for a day.
+   */
+  #giveUpAfterStall(stalledDatabaseName: string): Error {
+    const unavailableError = this.#getUnavailableError();
+    if (unavailableError !== null) return unavailableError;
+
+    const now = Date.now();
+    const state = readIndexedDbRecoveryState(this.databaseName) ?? {
+      g: 0,
+      n: 0,
+      t: 0,
+    };
+    // Also when another tab already gave this database up and moved the
+    // device on, or the device cannot remember the stall
+    let consequence = 'persistence is off for the rest of this page';
+    let until = Infinity;
+    const isCurrentDatabase =
+      stalledDatabaseName ===
+      getGenerationDatabaseName(this.databaseName, state.g);
+    if (isCurrentDatabase && state.n > 0 && this.#createdAt < state.t) {
+      // A tab open since before the stall the device recorded stalls in the
+      // same incident (IndexedDB hangs for every tab at once): it is not one
+      // more stall, which would abandon the database the next page load
+      // should try again
+      consequence =
+        'persistence is off for the rest of this page; the next page load tries it again';
+    } else if (isCurrentDatabase) {
+      const stalls =
+        now - state.t > INDEXED_DB_STALL_COUNT_RESET_MS ? 1 : state.n + 1;
+      // A first stall is often temporary (a tab back from the background, a
+      // browser whose IndexedDB only answers again after a reload), so the
+      // database and the data in it are kept and tried again
+      const isAbandoned = stalls >= 2;
+      const disabledUntil =
+        stalls >= 3 ? now + INDEXED_DB_DISABLED_AFTER_REPEATED_STALLS_MS : null;
+      const isSaved = writeIndexedDbRecoveryState(
+        this.databaseName,
+        isAbandoned
+          ? {
+              g: state.g + 1,
+              n: stalls,
+              t: now,
+              ...(disabledUntil !== null ? { u: disabledUntil } : {}),
+              p: [...(state.p ?? []), stalledDatabaseName],
+            }
+          : {
+              g: state.g,
+              n: stalls,
+              t: now,
+              ...(state.p !== undefined ? { p: state.p } : {}),
+            },
+      );
+      if (isSaved && disabledUntil !== null) {
+        consequence =
+          'a fresh database stopped responding too, so persistence is disabled on this device for 24 hours';
+        // Tried again once that is over, like in the device's other tabs
+        until = disabledUntil;
+      } else if (isSaved && isAbandoned) {
+        consequence =
+          'it stopped responding on an earlier page load too, so the next page load uses a fresh database';
+      } else if (isSaved) {
+        consequence =
+          'persistence is off for the rest of this page; the next page load tries it again';
+      }
+    }
+
+    const error = new Error(
+      `IndexedDB operation made no progress, even on a new connection: ${consequence}.`,
+    );
+    error.name = 'TimeoutError';
+    givenUpIndexedDbDatabases.set(this.databaseName, { error, until });
+    return this.#giveUp(markStorageErrorReportedOnce(error), until);
+  }
+
+  #giveUp(error: Error, until = Infinity): Error {
+    this.#unavailableError = error;
+    this.#unavailableUntil = until;
+    this.#databasePromise = null;
+    if (this.#database !== null) this.#dropDatabase(this.#database);
+    return error;
   }
 
   #logAdapterOperation(
@@ -2251,7 +2519,11 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
 
 /** Options for creating the IndexedDB persistent storage adapter. */
 export type IndexedDbPersistentStorageOptions = {
-  /** IndexedDB database name used by the adapter. */
+  /**
+   * IndexedDB database name used by the adapter. After the database stopped
+   * responding on two page loads in a row, a device switches to a fresh one
+   * named `<databaseName>-tsdf-recovery-<n>`.
+   */
   databaseName?: string;
 };
 
