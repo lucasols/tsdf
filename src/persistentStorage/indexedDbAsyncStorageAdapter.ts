@@ -1,7 +1,6 @@
 import { __LEGIT_CAST__ } from '@ls-stack/utils/saferTyping';
 import { isObject } from '@ls-stack/utils/typeGuards';
 import { asPossiblyUndefined } from '@ls-stack/utils/typingFnUtils';
-import { rc_array, rc_number, rc_object, rc_parse, rc_string } from 'runcheck';
 import {
   emitTSDFDebugLog,
   getTSDFDebugTimingMs,
@@ -26,7 +25,22 @@ import {
   parseProtectedRef,
   serializeProtectedRef,
 } from './asyncStorageShared';
+import {
+  DEFAULT_INDEXED_DB_NAME,
+  deleteAbandonedDatabases,
+  getCurrentDatabaseName,
+  getGenerationDatabaseName,
+  INDEXED_DB_DISABLED_AFTER_REPEATED_STALLS_MS,
+  INDEXED_DB_STALL_COUNT_RESET_MS,
+  type IndexedDbRecoveryState,
+  isGenerationDatabaseName,
+  readIndexedDbRecoveryState,
+  registerPageIndexedDbAdapter,
+  __resetPageIndexedDbAdaptersForTests,
+  writeIndexedDbRecoveryState,
+} from './indexedDbRecoveryState';
 import { serializeJsonForStorage } from './persistenceUtils';
+import { getPersistentStorageResetError } from './persistentStorageResetState';
 import { markStorageErrorReportedOnce } from './reportStorageErrorOnce';
 import { scheduleIdleCleanup } from './scheduleIdleCleanup';
 import type {
@@ -42,7 +56,6 @@ import type {
   AsyncStorageNamespaceStaticPolicy,
 } from './types';
 
-const DEFAULT_INDEXED_DB_NAME = 'tsdf-persistent-storage-compact-alpha-reset';
 const INDEXED_DB_VERSION = 1;
 const INDEXED_DB_ENTRY_STORE = 'entries';
 const INDEXED_DB_NAMESPACE_POLICY_STORE = 'namespacePolicies';
@@ -204,39 +217,6 @@ class IndexedDbStallWatch {
 }
 
 /**
- * After IndexedDB stopped responding, how long the device keeps persistence
- * off when a fresh database stopped responding too.
- */
-const INDEXED_DB_DISABLED_AFTER_REPEATED_STALLS_MS = 24 * 60 * 60 * 1000;
-/** A stall this long after the previous one counts as the first again. */
-const INDEXED_DB_STALL_COUNT_RESET_MS = 7 * 24 * 60 * 60 * 1000;
-/**
- * `localStorage` key of the device's IndexedDB recovery state, outside the
- * `tsdf.` keys the managed `localStorage` maintenance owns.
- */
-const INDEXED_DB_RECOVERY_KEY_PREFIX = 'tsdf-indexeddb-recovery:';
-
-/**
- * What a device remembers after IndexedDB stopped responding, per base
- * database name. Absent on devices where it never did.
- */
-const indexedDbRecoveryStateSchema = rc_object({
-  /**
-   * Generation of the database in use: a fresh one after it stopped
-   * responding on two page loads in a row.
-   */
-  g: rc_number,
-  /** Stalls in a row, each less than a week after the previous one. */
-  n: rc_number,
-  /** When the last stall happened. */
-  t: rc_number,
-  /** Persistence stays off on the device until then. */
-  u: rc_number.optionalKey(),
-  /** Databases given up on, deleted in the background. */
-  p: rc_array(rc_string).optionalKey(),
-});
-
-/**
  * Base database names given up on in this page after their database stopped
  * responding, with the error every later operation fails with, until `until`
  * (the end of the device's pause after repeated stalls, else the rest of the
@@ -260,128 +240,7 @@ export function __resetGivenUpIndexedDbDatabasesForTests(): void {
     );
   }
   givenUpIndexedDbDatabases.clear();
-}
-
-function getIndexedDbRecoveryKey(baseDatabaseName: string): string {
-  return `${INDEXED_DB_RECOVERY_KEY_PREFIX}${baseDatabaseName}`;
-}
-
-type IndexedDbRecoveryState = {
-  g: number;
-  n: number;
-  t: number;
-  u?: number;
-  p?: string[];
-};
-
-function readIndexedDbRecoveryState(
-  baseDatabaseName: string,
-): IndexedDbRecoveryState | null {
-  try {
-    const raw = localStorage.getItem(getIndexedDbRecoveryKey(baseDatabaseName));
-    if (raw === null) return null;
-    return rc_parse(
-      JSON.parse(raw),
-      indexedDbRecoveryStateSchema,
-    ).unwrapOrNull();
-  } catch {
-    // Unavailable `localStorage` or a damaged value: nothing to recover from.
-    return null;
-  }
-}
-
-/** Returns whether the state was saved. */
-function writeIndexedDbRecoveryState(
-  baseDatabaseName: string,
-  state: IndexedDbRecoveryState,
-): boolean {
-  try {
-    localStorage.setItem(
-      getIndexedDbRecoveryKey(baseDatabaseName),
-      JSON.stringify(state),
-    );
-    return true;
-  } catch {
-    // Without `localStorage` the next page load opens the same database
-    // again, and gives it up again if it still does not answer.
-    return false;
-  }
-}
-
-/**
- * Name of the database of a recovery generation. The suffix is unlikely to
- * be a name an app gives another database of its own.
- */
-/** Between the base name and the generation of a fresh database's name. */
-const INDEXED_DB_GENERATION_SUFFIX = '-tsdf-recovery-';
-const GENERATION_NUMBER_REGEX = /^\d+$/;
-
-function getGenerationDatabaseName(
-  baseDatabaseName: string,
-  generation: number,
-): string {
-  return generation === 0
-    ? baseDatabaseName
-    : `${baseDatabaseName}${INDEXED_DB_GENERATION_SUFFIX}${generation}`;
-}
-
-/**
- * Name of the database the device uses now, or `null` while IndexedDB
- * persistence is disabled on the device.
- */
-/**
- * Whether `name` is a database of `baseDatabaseName`: the base one or a fresh
- * one opened after a stall.
- */
-function isGenerationDatabaseName(
-  baseDatabaseName: string,
-  name: string,
-): boolean {
-  if (name === baseDatabaseName) return true;
-  const prefix = `${baseDatabaseName}${INDEXED_DB_GENERATION_SUFFIX}`;
-  return (
-    name.startsWith(prefix) &&
-    GENERATION_NUMBER_REGEX.test(name.slice(prefix.length))
-  );
-}
-
-function getCurrentDatabaseName(
-  baseDatabaseName: string,
-  state: IndexedDbRecoveryState | null,
-): string | null {
-  if (state?.u !== undefined && state.u > Date.now()) return null;
-  return getGenerationDatabaseName(baseDatabaseName, state?.g ?? 0);
-}
-
-/**
- * Deletes databases given up on in an earlier page load. Never awaited: a
- * delete can hang like the database did. One that does not succeed is tried
- * again on a later page load.
- */
-function deleteAbandonedDatabases(
-  baseDatabaseName: string,
-  databaseNames: string[],
-): void {
-  for (const databaseName of databaseNames) {
-    let request: IDBOpenDBRequest;
-    try {
-      request = indexedDB.deleteDatabase(databaseName);
-    } catch {
-      continue;
-    }
-    request.onsuccess = () => {
-      const state = readIndexedDbRecoveryState(baseDatabaseName);
-      if (state?.p === undefined) return;
-      const pending = state.p.filter((name) => name !== databaseName);
-      writeIndexedDbRecoveryState(baseDatabaseName, {
-        g: state.g,
-        n: state.n,
-        t: state.t,
-        ...(state.u !== undefined ? { u: state.u } : {}),
-        ...(pending.length > 0 ? { p: pending } : {}),
-      });
-    };
-  }
+  __resetPageIndexedDbAdaptersForTests();
 }
 
 type IndexedDbManagedMetadataRecord = {
@@ -1027,6 +886,12 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
     this.storageId = `indexedDb:${databaseName}`;
     this.#openedDatabaseName = databaseName;
     this.#instrumentation = instrumentation;
+    registerPageIndexedDbAdapter(this);
+  }
+
+  /** Closes the connection once the page's persistent storage was reset. */
+  releaseConnection(): void {
+    this.#getUnavailableError();
   }
 
   async get(scope: AsyncStorageNamespaceScope, key: string): Promise<unknown> {
@@ -2482,6 +2347,12 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
    * one that still has a connection open.
    */
   #getUnavailableError(): Error | null {
+    const resetError = getPersistentStorageResetError();
+    if (resetError !== null) {
+      return this.#unavailableError === resetError
+        ? resetError
+        : this.#giveUp(resetError);
+    }
     if (
       this.#unavailableError !== null &&
       Date.now() >= this.#unavailableUntil

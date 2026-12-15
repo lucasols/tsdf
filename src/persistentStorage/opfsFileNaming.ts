@@ -10,7 +10,6 @@ import {
 import { DOCUMENT_PERSISTED_ENTRY_KEY } from './documentEntryKey';
 import type { AsyncStorageNamespaceScope } from './types';
 
-export const OPFS_ROOT_DIR = 'tsdf';
 const JSON_FILE_EXTENSION = '.json';
 
 const OPFS_SINGLETON_ENTRY_TOKEN = 'e';

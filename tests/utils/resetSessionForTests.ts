@@ -4,6 +4,7 @@ import { __resetSessionOfflineCoordinatorRegistryForTests } from '../../src/pers
 import { __resetSessionProtectedKeysSnapshotForTests } from '../../src/persistentStorage/offline/sessionProtectionRegistry';
 import { __resetOfflineUploadRegistryForTests } from '../../src/persistentStorage/offlineUploadRegistry';
 import { resetExpirationScanTracking } from '../../src/persistentStorage/persistentStorageManager';
+import { __resetPersistentStorageResetStateForTests } from '../../src/persistentStorage/persistentStorageResetState';
 import { opfsPersistentStorage } from '../../src/persistentStorage/storageAdapter';
 import { resetMockBrowserOpfsForTests } from '../mocks/mockBrowserOpfs';
 
@@ -14,6 +15,7 @@ export function resetSessionForTests(
   __resetSessionProtectedKeysSnapshotForTests();
   __resetOfflineUploadRegistryForTests();
   __resetGivenUpIndexedDbDatabasesForTests();
+  __resetPersistentStorageResetStateForTests();
   resetExpirationScanTracking();
 
   if (options.clearStorage) {

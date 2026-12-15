@@ -12,10 +12,10 @@ import {
   buildFileName,
   decodePathSegment,
   encodePathSegment,
-  OPFS_ROOT_DIR,
   parseRecordKey,
   parseRecordKindAlias,
 } from '../../src/persistentStorage/opfsFileNaming';
+import { OPFS_ROOT_DIR } from '../../src/persistentStorage/opfsHelpers';
 import type { AsyncStorageNamespaceScope } from '../../src/persistentStorage/types';
 import type { MockBrowserOpfsEnvironment } from '../mocks/mockBrowserOpfs';
 import { readMockBrowserOpfsFileForTests } from '../mocks/mockBrowserOpfs';

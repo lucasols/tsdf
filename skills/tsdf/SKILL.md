@@ -205,7 +205,7 @@ Changing a store's `adapter` starts it with an empty cache and migrates nothing,
 
 Deleting a store leaves its data behind: list it in `createStoreManager({ removedStores: [{ id, adapter }] })` so TSDF removes it. See `docs/persistent-storage.md#deleting-a-store`.
 
-Utilities: `clearSessionStorage(sessionKey, adapter)`, `clearAllSessionStorage(sessionKey)`.
+Utilities: `clearSessionStorage(sessionKey, adapter)`, `clearAllSessionStorage(sessionKey)`, and `resetPersistentStorage()` for a "reset local data" action that deletes everything TSDF stored on the device, even with a stuck IndexedDB (`docs/persistent-storage.md#resetting-the-devices-stored-data`).
 
 Check more on docs: `docs/persistent-storage.md`.
 

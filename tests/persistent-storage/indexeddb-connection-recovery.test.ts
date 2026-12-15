@@ -19,6 +19,7 @@ import {
   type MockInstance,
 } from 'vitest';
 import { createIndexedDbPersistentStorageForTests } from '../../src/persistentStorage/indexedDbAsyncStorageAdapter';
+import { resetPersistentStorage } from '../../src/persistentStorage/persistentStorageManager';
 import type { PersistentStorageSchema } from '../../src/persistentStorage/types';
 import { createStoreManager } from '../../src/storeManager';
 import { createOfflineNetworkMock } from '../../src/testing';
@@ -1941,5 +1942,171 @@ describe('recovering from an IndexedDB that stopped responding', () => {
       windowCloseBlocked: '❌'
     `);
     expect(persistentStorageErrors).toHaveLength(1);
+  });
+});
+
+/** `localStorage` keys, with the test's random database name shown as `db`. */
+function listLocalStorageKeys(): string[] {
+  return Object.keys(localStorage)
+    .map((key) => key.replace(databaseName, 'db'))
+    .sort();
+}
+
+describe('resetting persistent storage', () => {
+  // A "reset local data" action of the app, for a device whose cached data is
+  // wrong or whose IndexedDB is too slow to use. The app reloads the page
+  // right after it.
+
+  test('a reset settles right away when IndexedDB does not answer, and the next page load starts over on a fresh database', async () => {
+    // A previous visit cached a document. The app keeps its login token in
+    // `localStorage` too.
+    localStorage.setItem('app-login-token', 'token');
+    const previousVisit = createDocumentApp('doc-reset', 1);
+    renderHook(() => previousVisit.env.apiStore.useDocument());
+    await flushAllTimers();
+    closeApps();
+
+    // This page load, IndexedDB does not answer. The user asks for a reset.
+    const storage = freezeStorage();
+    const stuckLoad = createDocumentApp('doc-reset', 2);
+    renderHook(() => stuckLoad.env.apiStore.useDocument());
+    await advanceTime(5_000);
+    const resetSettleTime = measureSettleTime(resetPersistentStorage());
+    await advanceTime(100);
+    // Nothing waits for IndexedDB
+    expect(resetSettleTime).toMatchInlineSnapshot(`elapsedMs: 2`);
+
+    // Until the page reloads, nothing is written back: IndexedDB is not even
+    // opened again. Nothing is reported either: the app asked for it.
+    const opensBeforeEdit = adapterOpenedDatabaseNames.length;
+    editDocument(stuckLoad.env, 3);
+    await advanceTime(4 * STALL_CHECK_INTERVAL_MS);
+    expect(adapterOpenedDatabaseNames).toHaveLength(opensBeforeEdit);
+    expect(persistentStorageErrors).toMatchInlineSnapshot(`[]`);
+
+    // The app reloads the page, and IndexedDB answers again. The cache is
+    // gone: the document comes from the server, and is stored in a fresh
+    // database. The previous one is deleted in the background.
+    storage.recoverLosingPendingWork();
+    closeApps();
+    adapterOpenedDatabaseNames = [];
+    const nextLoad = createDocumentApp('doc-reset', 4);
+    const hook = renderHook(
+      () => nextLoad.env.apiStore.useDocument().data?.value ?? null,
+    );
+    await advanceTime(50);
+    expect(hook.result.current).toBe(null);
+    await flushAllTimers();
+    expect(hook.result.current).toBe(4);
+    expect(
+      labelDatabaseNames(adapterOpenedDatabaseNames),
+    ).toMatchInlineSnapshot(`['db-tsdf-recovery-1']`);
+    expect(await listDatabaseNames()).toMatchInlineSnapshot(
+      `['db-tsdf-recovery-1']`,
+    );
+    expect(
+      await readPersistedEntries(`${databaseName}-tsdf-recovery-1`),
+    ).toMatchInlineSnapshot(`doc-reset/d: { value: 4 }`);
+    // The user stays logged in.
+    expect(listLocalStorageKeys()).toMatchInlineSnapshot(`
+      - 'app-login-token'
+      - 'tsdf-indexeddb-recovery:db'
+      - 'tsdf-indexeddb-recovery:tsdf-persistent-storage-compact-alpha-reset'
+      - 'tsdf._am.g'
+    `);
+    expect(persistentStorageErrors).toMatchInlineSnapshot(`[]`);
+  });
+
+  test('a reset lets a device where IndexedDB was turned off after it stopped responding use it again', async () => {
+    // Starts half a day early, so the test stays near the time the test envs
+    // expect.
+    vi.setSystemTime(TEST_INITIAL_TIME - 12 * 60 * 60 * 1000);
+
+    // Three page loads where IndexedDB stopped responding turned it off on the
+    // device for a day.
+    await loadPageWhereIndexedDbStalls('doc-reset-hung', 1);
+    await loadPageWhereIndexedDbStalls('doc-reset-hung', 1);
+    await loadPageWhereIndexedDbStalls('doc-reset-hung', 1);
+    expect(persistentStorageErrors).toHaveLength(3);
+
+    // The user resets the local data, and the app reloads the page.
+    const resetLoad = createDocumentApp('doc-reset-hung', 2);
+    renderHook(() => resetLoad.env.apiStore.useDocument());
+    await resolveAfterAllTimers(resetPersistentStorage());
+    closeApps();
+
+    // IndexedDB is used again right away, on a fresh database.
+    adapterOpenedDatabaseNames = [];
+    const nextLoad = createDocumentApp('doc-reset-hung', 3);
+    renderHook(() => nextLoad.env.apiStore.useDocument());
+    await flushAllTimers();
+    expect(
+      labelDatabaseNames(adapterOpenedDatabaseNames),
+    ).toMatchInlineSnapshot(`['db-tsdf-recovery-3']`);
+    expect(await listDatabaseNames()).toMatchInlineSnapshot(
+      `['db-tsdf-recovery-3']`,
+    );
+    expect(persistentStorageErrors).toHaveLength(3);
+  });
+
+  test("a reset removes the data of 'local-sync' stores of every session, and keeps the app's own localStorage keys", async () => {
+    localStorage.setItem('app-login-token', 'token');
+    localStorage.setItem('app-settings', '{"theme":"dark"}');
+
+    // The user used the app in two orgs, whose stores cache in `localStorage`.
+    function createLocalSyncDocumentApp(org: string, serverValue: number) {
+      const env = createDocumentStoreTestEnv(serverValue, {
+        id: 'doc-local',
+        getSessionKey: () => org,
+        persistentStorage: {
+          adapter: 'local-sync',
+          schema: documentSchema,
+          onPersistentStorageError,
+        },
+      });
+      apps.push({ adapter: {}, dispose: () => env.apiStore.dispose() });
+      return env;
+    }
+    for (const org of ['org-a', 'org-b']) {
+      renderHook(() =>
+        createLocalSyncDocumentApp(org, 1).apiStore.useDocument(),
+      );
+      await flushAllTimers();
+      closeApps();
+    }
+    expect(listLocalStorageKeys()).toMatchInlineSnapshot(`
+      - 'app-login-token'
+      - 'app-settings'
+      - 'tsdf._m.g'
+      - 'tsdf._m.r.s:org-a.doc-local.m'
+      - 'tsdf._m.r.s:org-b.doc-local.m'
+      - 'tsdf.org-a.doc-local'
+      - 'tsdf.org-b.doc-local'
+    `);
+
+    // In this page load, the user resets the local data.
+    const env = createLocalSyncDocumentApp('org-a', 2);
+    renderHook(() => env.apiStore.useDocument());
+    await flushAllTimers();
+    await resolveAfterAllTimers(resetPersistentStorage());
+
+    // Only TSDF's keys are removed. The IndexedDB recovery state moves the
+    // default database to a fresh one, in case the app uses IndexedDB.
+    expect(listLocalStorageKeys()).toMatchInlineSnapshot(`
+      - 'app-login-token'
+      - 'app-settings'
+      - 'tsdf-indexeddb-recovery:tsdf-persistent-storage-compact-alpha-reset'
+    `);
+
+    // The store's state of before the reset is not written back before the
+    // app reloads the page.
+    editDocument(env, 3);
+    await flushAllTimers();
+    expect(listLocalStorageKeys()).toMatchInlineSnapshot(`
+      - 'app-login-token'
+      - 'app-settings'
+      - 'tsdf-indexeddb-recovery:tsdf-persistent-storage-compact-alpha-reset'
+    `);
+    expect(persistentStorageErrors).toMatchInlineSnapshot(`[]`);
   });
 });

@@ -216,6 +216,7 @@ export {
 export {
   clearSessionStorage,
   clearAllSessionStorage,
+  resetPersistentStorage,
 } from './persistentStorage/persistentStorageManager';
 
 export { localPersistentStorage } from './persistentStorage/storageAdapter';

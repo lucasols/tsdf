@@ -1,5 +1,10 @@
 import { asPossiblyUndefined } from '@ls-stack/utils/typingFnUtils';
 
+/** OPFS directory of the cached data of `opfsPersistentStorage`. */
+export const OPFS_ROOT_DIR = 'tsdf';
+/** OPFS directory of the files staged by `opfsOfflineUploadAdapter`. */
+export const OPFS_UPLOADS_ROOT_DIR = 'tsdf-uploads';
+
 export async function getNavigatorStorageDirectory(): Promise<FileSystemDirectoryHandle> {
   const root = await getNavigatorStorageDirectoryIfAvailable();
   if (root === null) {
