@@ -221,7 +221,10 @@ const INDEXED_DB_RECOVERY_KEY_PREFIX = 'tsdf-indexeddb-recovery:';
  * database name. Absent on devices where it never did.
  */
 const indexedDbRecoveryStateSchema = rc_object({
-  /** Generation of the database in use: a fresh one after each stall. */
+  /**
+   * Generation of the database in use: a fresh one after it stopped
+   * responding on two page loads in a row.
+   */
   g: rc_number,
   /** Stalls in a row, each less than a week after the previous one. */
   n: rc_number,
@@ -2516,10 +2519,12 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
   /**
    * IndexedDB stopped responding, even on a new connection: it is given up on
    * for the rest of the page, so later operations fail right away instead of
-   * stalling again, and the device remembers it. The next page load opens a
-   * fresh database, since this one may be stuck or damaged. If a fresh one
-   * stalls too, the browser's whole IndexedDB is probably hung, and
-   * persistence stays off on the device for a day.
+   * stalling again, and the device remembers it. The next page load tries
+   * the same database again, since a stall is often temporary. If it stalls
+   * again (within a week), the database may be stuck or damaged: the next
+   * page load opens a fresh one. If a fresh one stalls too, the browser's
+   * whole IndexedDB is probably hung, and persistence stays off on the device
+   * for a day.
    */
   #giveUpAfterStall(stalledDatabaseName: string): Error {
     const unavailableError = this.#getUnavailableError();
@@ -2541,23 +2546,40 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
     ) {
       const stalls =
         now - state.t > INDEXED_DB_STALL_COUNT_RESET_MS ? 1 : state.n + 1;
+      // A first stall is often temporary (a tab back from the background, a
+      // browser whose IndexedDB only answers again after a reload), so the
+      // database and the data in it are kept and tried again
+      const isAbandoned = stalls >= 2;
       const disabledUntil =
-        stalls >= 2 ? now + INDEXED_DB_DISABLED_AFTER_REPEATED_STALLS_MS : null;
-      const isSaved = writeIndexedDbRecoveryState(this.databaseName, {
-        g: state.g + 1,
-        n: stalls,
-        t: now,
-        ...(disabledUntil !== null ? { u: disabledUntil } : {}),
-        p: [...(state.p ?? []), stalledDatabaseName],
-      });
+        stalls >= 3 ? now + INDEXED_DB_DISABLED_AFTER_REPEATED_STALLS_MS : null;
+      const isSaved = writeIndexedDbRecoveryState(
+        this.databaseName,
+        isAbandoned
+          ? {
+              g: state.g + 1,
+              n: stalls,
+              t: now,
+              ...(disabledUntil !== null ? { u: disabledUntil } : {}),
+              p: [...(state.p ?? []), stalledDatabaseName],
+            }
+          : {
+              g: state.g,
+              n: stalls,
+              t: now,
+              ...(state.p !== undefined ? { p: state.p } : {}),
+            },
+      );
       if (isSaved && disabledUntil !== null) {
         consequence =
           'a fresh database stopped responding too, so persistence is disabled on this device for 24 hours';
         // Tried again once that is over, like in the device's other tabs
         until = disabledUntil;
+      } else if (isSaved && isAbandoned) {
+        consequence =
+          'it stopped responding on an earlier page load too, so the next page load uses a fresh database';
       } else if (isSaved) {
         consequence =
-          'persistence is off for the rest of this page; the next page load uses a fresh database';
+          'persistence is off for the rest of this page; the next page load tries it again';
       }
     }
 
@@ -2619,8 +2641,8 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
 export type IndexedDbPersistentStorageOptions = {
   /**
    * IndexedDB database name used by the adapter. After the database stopped
-   * responding, a device switches to a fresh one named
-   * `<databaseName>-tsdf-recovery-<n>`.
+   * responding on two page loads in a row, a device switches to a fresh one
+   * named `<databaseName>-tsdf-recovery-<n>`.
    */
   databaseName?: string;
 };

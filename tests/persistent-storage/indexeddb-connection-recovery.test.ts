@@ -811,7 +811,7 @@ describe('operations that stop making progress', () => {
     // The app is told, instead of the save staying pending forever with every
     // later save of the session queued behind it.
     expect(persistentStorageErrors).toMatchInlineSnapshot(
-      `- 'TimeoutError: IndexedDB operation made no progress, even on a new connection: persistence is off for the rest of this page; the next page load uses a fresh database.'`,
+      `- 'TimeoutError: IndexedDB operation made no progress, even on a new connection: persistence is off for the rest of this page; the next page load tries it again.'`,
     );
 
     // Even if IndexedDB answers again, this page does not try it anymore: a
@@ -1316,7 +1316,7 @@ describe('IndexedDB that stops responding does not hold back the network', () =>
     // IndexedDB itself is given up on later, and the app is told once.
     await waitUntilIndexedDbIsGivenUp();
     expect(persistentStorageErrors).toMatchInlineSnapshot(
-      `- 'TimeoutError: IndexedDB operation made no progress, even on a new connection: persistence is off for the rest of this page; the next page load uses a fresh database.'`,
+      `- 'TimeoutError: IndexedDB operation made no progress, even on a new connection: persistence is off for the rest of this page; the next page load tries it again.'`,
     );
 
     // A store mounted from now on does not wait for an IndexedDB known not to
@@ -1363,7 +1363,7 @@ describe('IndexedDB that stops responding does not hold back the network', () =>
 
     await waitUntilIndexedDbIsGivenUp();
     expect(persistentStorageErrors).toMatchInlineSnapshot(
-      `- 'TimeoutError: IndexedDB operation made no progress, even on a new connection: persistence is off for the rest of this page; the next page load uses a fresh database.'`,
+      `- 'TimeoutError: IndexedDB operation made no progress, even on a new connection: persistence is off for the rest of this page; the next page load tries it again.'`,
     );
 
     const opensBefore = adapterOpenedDatabaseNames.length;
@@ -1415,7 +1415,7 @@ describe('IndexedDB that stops responding does not hold back the network', () =>
 
     await waitUntilIndexedDbIsGivenUp();
     expect(persistentStorageErrors).toMatchInlineSnapshot(
-      `- 'TimeoutError: IndexedDB operation made no progress, even on a new connection: persistence is off for the rest of this page; the next page load uses a fresh database.'`,
+      `- 'TimeoutError: IndexedDB operation made no progress, even on a new connection: persistence is off for the rest of this page; the next page load tries it again.'`,
     );
 
     const opensBefore = adapterOpenedDatabaseNames.length;
@@ -1428,6 +1428,30 @@ describe('IndexedDB that stops responding does not hold back the network', () =>
     await advanceTime(1_000);
     expect(lateHook.result.current).toMatchInlineSnapshot(`['Ada']`);
     expect(adapterOpenedDatabaseNames).toHaveLength(opensBefore);
+    expect(persistentStorageErrors).toHaveLength(1);
+  });
+
+  test('a document of a store with offline support shows the server data a few seconds after page load, without waiting for its queued changes to be read', async () => {
+    freezeStorage();
+    // Before fetching, a store with offline support reads the changes queued
+    // on the device, from the same IndexedDB that does not answer.
+    const app = createOfflineDocumentApp('doc-offline-frozen', 'idle');
+    const hook = renderHook(
+      () => app.env.apiStore.useDocument().data?.value ?? null,
+    );
+    const fetchSettleTime = measureSettleTime(app.env.apiStore.awaitFetch());
+
+    await advanceTime(2_900);
+    expect(hook.result.current).toBe(null);
+    expect(app.env.serverMock.numOfStartedFetches).toBe(0);
+
+    // Neither the cache restore nor the read of the queued changes holds back
+    // the fetch for more than three seconds.
+    await advanceTime(1_100);
+    expect(hook.result.current).toBe(1);
+    expect(fetchSettleTime).toMatchInlineSnapshot(`elapsedMs: 3811`);
+
+    await waitUntilIndexedDbIsGivenUp();
     expect(persistentStorageErrors).toHaveLength(1);
   });
 
@@ -1523,27 +1547,72 @@ describe('IndexedDB that stops responding does not hold back the network', () =>
   });
 });
 
+/**
+ * A page load of a document store where IndexedDB stops answering and is
+ * given up on. The user then reloads, and IndexedDB answers again.
+ */
+async function loadPageWhereIndexedDbStalls(
+  storeName: string,
+  serverValue: number,
+): Promise<void> {
+  const storage = freezeStorage();
+  const stalledLoad = createDocumentApp(storeName, serverValue);
+  renderHook(() => stalledLoad.env.apiStore.useDocument());
+  await advanceTime(4 * STALL_CHECK_INTERVAL_MS + 3_000);
+  storage.recoverLosingPendingWork();
+  closeApps();
+}
+
 describe('recovering from an IndexedDB that stopped responding', () => {
-  test('the next page load starts over on a fresh database and deletes the stuck one in the background', async () => {
+  test('after a stall the next page load tries the same database again, with the data cached in it', async () => {
+    // A previous visit cached a document.
+    const previousVisit = createDocumentApp('doc-retry', 1);
+    renderHook(() => previousVisit.env.apiStore.useDocument());
+    await flushAllTimers();
+    closeApps();
+
+    // This page load, the database stops answering and is given up on.
+    await loadPageWhereIndexedDbStalls('doc-retry', 2);
+    expect(persistentStorageErrors).toMatchInlineSnapshot(
+      `- 'TimeoutError: IndexedDB operation made no progress, even on a new connection: persistence is off for the rest of this page; the next page load tries it again.'`,
+    );
+
+    // The stall was probably temporary (e.g. a browser whose IndexedDB only
+    // answers again after a reload): the next page load opens the same
+    // database, and shows the cached document sooner than the server could.
+    persistentStorageErrors = [];
+    adapterOpenedDatabaseNames = [];
+    const nextLoad = createDocumentApp('doc-retry', 3);
+    const hook = renderHook(
+      () => nextLoad.env.apiStore.useDocument().data?.value ?? null,
+    );
+    await advanceTime(50);
+    expect(hook.result.current).toBe(1);
+    expect(
+      labelDatabaseNames(adapterOpenedDatabaseNames),
+    ).toMatchInlineSnapshot(`['db']`);
+    expect(await listDatabaseNames()).toMatchInlineSnapshot(`['db']`);
+    expect(persistentStorageErrors).toMatchInlineSnapshot(`[]`);
+  });
+
+  test('when the same database stops responding on the next page load too, the one after starts over on a fresh database and deletes the stuck one in the background', async () => {
     // A previous visit cached a document.
     const previousVisit = createDocumentApp('doc-recover', 1);
     renderHook(() => previousVisit.env.apiStore.useDocument());
     await flushAllTimers();
     closeApps();
 
-    // This page load, the database stops answering and is given up on.
-    const storage = freezeStorage();
-    const stalledLoad = createDocumentApp('doc-recover', 2);
-    renderHook(() => stalledLoad.env.apiStore.useDocument());
-    await advanceTime(4 * STALL_CHECK_INTERVAL_MS + 3_000);
-    expect(persistentStorageErrors).toMatchInlineSnapshot(
-      `- 'TimeoutError: IndexedDB operation made no progress, even on a new connection: persistence is off for the rest of this page; the next page load uses a fresh database.'`,
-    );
+    // Two page loads in a row, the database stops answering and is given up
+    // on.
+    await loadPageWhereIndexedDbStalls('doc-recover', 2);
+    await loadPageWhereIndexedDbStalls('doc-recover', 2);
+    expect(persistentStorageErrors).toMatchInlineSnapshot(`
+      - 'TimeoutError: IndexedDB operation made no progress, even on a new connection: persistence is off for the rest of this page; the next page load tries it again.'
+      - 'TimeoutError: IndexedDB operation made no progress, even on a new connection: it stopped responding on an earlier page load too, so the next page load uses a fresh database.'
+    `);
 
     // The user reloads the page. IndexedDB answers again, but the database
-    // that got stuck may be damaged, so a fresh one is used instead.
-    storage.recoverLosingPendingWork();
-    closeApps();
+    // that got stuck again may be damaged, so a fresh one is used instead.
     persistentStorageErrors = [];
     adapterOpenedDatabaseNames = [];
     const nextLoad = createDocumentApp('doc-recover', 3);
@@ -1585,26 +1654,19 @@ describe('recovering from an IndexedDB that stopped responding', () => {
     // the test envs expect.
     vi.setSystemTime(TEST_INITIAL_TIME - 12 * 60 * 60 * 1000);
 
-    // First page load: the database stops answering.
-    let storage = freezeStorage();
-    const firstLoad = createDocumentApp('doc-hung-device', 1);
-    renderHook(() => firstLoad.env.apiStore.useDocument());
-    await advanceTime(4 * STALL_CHECK_INTERVAL_MS + 3_000);
-    storage.recoverLosingPendingWork();
-    closeApps();
+    // Two page loads: the database stops answering on both, so the next one
+    // uses a fresh database.
+    await loadPageWhereIndexedDbStalls('doc-hung-device', 1);
+    await loadPageWhereIndexedDbStalls('doc-hung-device', 1);
 
-    // Second page load: the fresh database stops answering as well, so the
+    // Third page load: the fresh database stops answering as well, so the
     // browser's whole IndexedDB is probably hung.
-    storage = freezeStorage();
-    const secondLoad = createDocumentApp('doc-hung-device', 2);
-    renderHook(() => secondLoad.env.apiStore.useDocument());
-    await advanceTime(4 * STALL_CHECK_INTERVAL_MS + 3_000);
+    await loadPageWhereIndexedDbStalls('doc-hung-device', 2);
     expect(persistentStorageErrors).toMatchInlineSnapshot(`
-      - 'TimeoutError: IndexedDB operation made no progress, even on a new connection: persistence is off for the rest of this page; the next page load uses a fresh database.'
+      - 'TimeoutError: IndexedDB operation made no progress, even on a new connection: persistence is off for the rest of this page; the next page load tries it again.'
+      - 'TimeoutError: IndexedDB operation made no progress, even on a new connection: it stopped responding on an earlier page load too, so the next page load uses a fresh database.'
       - 'TimeoutError: IndexedDB operation made no progress, even on a new connection: a fresh database stopped responding too, so persistence is disabled on this device for 24 hours.'
     `);
-    storage.recoverLosingPendingWork();
-    closeApps();
     persistentStorageErrors = [];
     adapterOpenedDatabaseNames = [];
 
@@ -1640,22 +1702,19 @@ describe('recovering from an IndexedDB that stopped responding', () => {
     // the test envs expect.
     vi.setSystemTime(TEST_INITIAL_TIME - 12 * 60 * 60 * 1000);
 
-    // First page load: the database stops answering.
-    let storage = freezeStorage();
-    const firstLoad = createDocumentApp('doc-hung-page', 1);
-    renderHook(() => firstLoad.env.apiStore.useDocument());
-    await advanceTime(4 * STALL_CHECK_INTERVAL_MS + 3_000);
-    storage.recoverLosingPendingWork();
-    closeApps();
+    // Two page loads: the database stops answering on both, so the next one
+    // uses a fresh database.
+    await loadPageWhereIndexedDbStalls('doc-hung-page', 1);
+    await loadPageWhereIndexedDbStalls('doc-hung-page', 1);
 
-    // Second page load: the fresh database stops answering as well, which
+    // Third page load: the fresh database stops answering as well, which
     // turns IndexedDB off on the device for a day. The user keeps this page
     // open, and IndexedDB answers again meanwhile.
-    storage = freezeStorage();
+    const storage = freezeStorage();
     const secondLoad = createDocumentApp('doc-hung-page', 2);
     renderHook(() => secondLoad.env.apiStore.useDocument());
     await advanceTime(4 * STALL_CHECK_INTERVAL_MS + 3_000);
-    expect(persistentStorageErrors).toHaveLength(2);
+    expect(persistentStorageErrors).toHaveLength(3);
     storage.recoverLosingPendingWork();
     adapterOpenedDatabaseNames = [];
 
@@ -1674,7 +1733,7 @@ describe('recovering from an IndexedDB that stopped responding', () => {
     expect(
       await readPersistedEntries(`${databaseName}-tsdf-recovery-2`),
     ).toMatchInlineSnapshot(`doc-hung-page/d: { value: 4 }`);
-    expect(persistentStorageErrors).toHaveLength(2);
+    expect(persistentStorageErrors).toHaveLength(3);
   });
 
   test('when the device cannot remember the stall, the report does not promise a fresh database', async () => {
@@ -1711,17 +1770,14 @@ describe('recovering from an IndexedDB that stopped responding', () => {
   });
 
   test('a page that stores nothing, e.g. signed out, still deletes the stuck database', async () => {
-    // A previous visit created the database, then a page load gave it up.
+    // A previous visit created the database, then two page loads in a row
+    // gave it up, so the device abandons it for a fresh one.
     const previousVisit = createDocumentApp('doc-signed-out', 0);
     renderHook(() => previousVisit.env.apiStore.useDocument());
     await flushAllTimers();
     closeApps();
-    const storage = freezeStorage();
-    const stalledLoad = createDocumentApp('doc-signed-out', 1);
-    renderHook(() => stalledLoad.env.apiStore.useDocument());
-    await waitUntilIndexedDbIsGivenUp();
-    storage.recoverLosingPendingWork();
-    closeApps();
+    await loadPageWhereIndexedDbStalls('doc-signed-out', 1);
+    await loadPageWhereIndexedDbStalls('doc-signed-out', 1);
 
     // The user signs out and comes back the next day, after the cleanup
     // cooldown: the page has no session to store anything for, so it never
@@ -1738,18 +1794,14 @@ describe('recovering from an IndexedDB that stopped responding', () => {
     await flushAllTimers();
 
     expect(await listDatabaseNames()).toMatchInlineSnapshot(`[]`);
-    expect(persistentStorageErrors).toHaveLength(1);
+    expect(persistentStorageErrors).toHaveLength(2);
   });
 
   test('a fresh database is still deleted after the app cleared localStorage, which held the recovery state of the device', async () => {
-    // A page load gave the database up, and the next one moved to a fresh
-    // database and stored the document there.
-    const storage = freezeStorage();
-    const stalledLoad = createDocumentApp('doc-cleared', 1);
-    renderHook(() => stalledLoad.env.apiStore.useDocument());
-    await waitUntilIndexedDbIsGivenUp();
-    storage.recoverLosingPendingWork();
-    closeApps();
+    // Two page loads in a row gave the database up, and the next one moved
+    // to a fresh database and stored the document there.
+    await loadPageWhereIndexedDbStalls('doc-cleared', 1);
+    await loadPageWhereIndexedDbStalls('doc-cleared', 1);
     const nextLoad = createDocumentApp('doc-cleared', 2);
     renderHook(() => nextLoad.env.apiStore.useDocument());
     await flushAllTimers();
@@ -1775,7 +1827,7 @@ describe('recovering from an IndexedDB that stopped responding', () => {
     await flushAllTimers();
 
     expect(await listDatabaseNames()).toMatchInlineSnapshot(`[]`);
-    expect(persistentStorageErrors).toHaveLength(1);
+    expect(persistentStorageErrors).toHaveLength(2);
   });
 
   test('a store of another adapter instance stops using the stuck database, even with a connection already open', async () => {
@@ -1793,8 +1845,8 @@ describe('recovering from an IndexedDB that stopped responding', () => {
     await waitUntilIndexedDbIsGivenUp();
     expect(persistentStorageErrors).toHaveLength(1);
 
-    // IndexedDB answers again later in the page. The database given up on is
-    // deleted on the next page load, so nothing is written to it anymore.
+    // IndexedDB answers again later in the page, but the page gave it up:
+    // nothing is written to it anymore, by any adapter, until a reload.
     storage.recoverLosingPendingWork();
     editDocument(settings.env, 5);
     await flushAllTimers();
@@ -1811,12 +1863,9 @@ describe('recovering from an IndexedDB that stopped responding', () => {
     await flushAllTimers();
     closeApps();
 
-    const storage = freezeStorage();
-    const stalledLoad = createDocumentApp('doc-delete-retry', 1);
-    renderHook(() => stalledLoad.env.apiStore.useDocument());
-    await advanceTime(4 * STALL_CHECK_INTERVAL_MS + 3_000);
-    storage.recoverLosingPendingWork();
-    closeApps();
+    // Two page loads in a row gave it up, so the device abandons it.
+    await loadPageWhereIndexedDbStalls('doc-delete-retry', 1);
+    await loadPageWhereIndexedDbStalls('doc-delete-retry', 1);
 
     // Next page load: deleting the stuck database hangs like the database
     // did. The page does not wait for it and works on the fresh database.
@@ -1850,7 +1899,7 @@ describe('recovering from an IndexedDB that stopped responding', () => {
     renderHook(() => lastLoad.env.apiStore.useDocument());
     await flushAllTimers();
     expect(deleteDatabase).toHaveBeenCalledTimes(2);
-    expect(persistentStorageErrors).toHaveLength(1);
+    expect(persistentStorageErrors).toHaveLength(2);
   });
 
   test('a mutation queued after IndexedDB was given up on stays in memory and is sent when the network comes back', async () => {
