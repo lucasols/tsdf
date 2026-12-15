@@ -2155,9 +2155,10 @@ export function createListQueryStore<
 
   async function preloadQueriesFromPersistentStorage(
     queryKeys: string[],
+    waitForStorage = false,
   ): Promise<boolean[]> {
     if (!persistence) return queryKeys.map(() => false);
-    const results = await persistence.preloadQueries(queryKeys);
+    const results = await persistence.preloadQueries(queryKeys, waitForStorage);
     const preloadedQueryKeys = queryKeys.filter(
       (_key, index) => results[index],
     );
@@ -3102,11 +3103,12 @@ export function createListQueryStore<
     const loadQueries = async (): Promise<void> => {
       await savedQueriesMatch;
       if (unloadedQueryKeys.size === 0) return;
-      await preloadQueriesFromPersistentStorage([...unloadedQueryKeys]);
+      await preloadQueriesFromPersistentStorage([...unloadedQueryKeys], true);
     };
 
     return Promise.all([
-      // Reconciling needs the stored temp items, however slow storage is
+      // Reconciling needs the stored temp items and the queries listing them,
+      // however slow storage is
       unloadedItemKeys.length > 0 &&
         persistence.preloadItems(unloadedItemKeys, true),
       loadQueries(),

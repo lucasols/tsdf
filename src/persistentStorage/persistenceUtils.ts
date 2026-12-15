@@ -52,6 +52,37 @@ export function withRestoreDeadline<T>(
 }
 
 /**
+ * Waits for the results of a restore of several entries, where `true` and
+ * `false` are already known (e.g. the entry is in the state) and a promise is
+ * a read of storage. Unless `waitForStorage`, the reads are only waited for
+ * until the restore deadline, then count as misses (see
+ * `withRestoreDeadline`); with no read, no deadline is set up at all.
+ */
+export function awaitRestoreResults(
+  results: Array<boolean | Promise<boolean>>,
+  waitForStorage: boolean,
+  isOffline: () => boolean,
+): Promise<boolean[]> {
+  const knownResults = results.map((result) => result === true);
+  if (results.every((result) => result === true || result === false)) {
+    return Promise.resolve(knownResults);
+  }
+  const reads = Promise.all(
+    results.map((result) =>
+      result === true || result === false ? Promise.resolve(result) : result,
+    ),
+  );
+  if (waitForStorage) return reads;
+
+  return withRestoreDeadline(
+    reads,
+    knownResults,
+    getRestoreDeadline(),
+    isOffline,
+  );
+}
+
+/**
  * Creates a key set that auto-clears entries after a microtask.
  * Used to deduplicate sync storage reads within the same event loop tick.
  */

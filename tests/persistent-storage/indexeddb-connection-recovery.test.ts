@@ -1458,6 +1458,69 @@ describe('IndexedDB that stops responding does not hold back the network', () =>
     `);
     expect(persistentStorageErrors).toMatchInlineSnapshot(`[]`);
   });
+
+  test('a cached item that answers after the store fetched it never replaces the fetched data', async () => {
+    // A previous visit cached the item.
+    const previousVisit = createCollectionApp('col-late-cache').env;
+    renderHook(() => previousVisit.apiStore.useItem('a'));
+    await flushAllTimers();
+    closeApps();
+
+    // The server data changed since, and on the next load IndexedDB is slow
+    // to answer.
+    const storage = freezeStorage();
+    const { env } = createCollectionApp('col-late-cache');
+    env.serverTable.updateItem('a', { name: 'Ada Lovelace' });
+    const hook = renderHook(
+      () =>
+        env.apiStore.useItem('a', {
+          selector: (item) => item?.value.name ?? null,
+        }).data,
+    );
+
+    // The store stops waiting for the cache after 3 seconds and shows what
+    // it fetched.
+    await advanceTime(4_000);
+    expect(hook.result.current).toBe('Ada Lovelace');
+
+    // The cache answers now, with the older data: it only fills in what the
+    // store does not have, so the fetched data stays.
+    storage.resume();
+    await advanceTime(1_000);
+    expect(hook.result.current).toBe('Ada Lovelace');
+    expect(persistentStorageErrors).toMatchInlineSnapshot(`[]`);
+  });
+
+  test('a cached list that answers after the store fetched it never replaces the fetched data', async () => {
+    // A previous visit cached the list.
+    const previousVisit = createListQueryApp('list-late-cache').env;
+    renderHook(() => previousVisit.apiStore.useListQuery({ tableId: 'users' }));
+    await flushAllTimers();
+    closeApps();
+
+    // The server data changed since, and on the next load IndexedDB is slow
+    // to answer.
+    const storage = freezeStorage();
+    const { env } = createListQueryApp('list-late-cache');
+    env.serverTable.updateItem('users||1', { name: 'Ada Lovelace' });
+    const hook = renderHook(() =>
+      env.apiStore
+        .useListQuery({ tableId: 'users' })
+        .items.map((item) => item.name),
+    );
+
+    // The store stops waiting for the cache after 3 seconds and shows what
+    // it fetched.
+    await advanceTime(4_000);
+    expect(hook.result.current).toMatchInlineSnapshot(`['Ada Lovelace']`);
+
+    // The cache answers now, with the older list and item: they only fill in
+    // what the store does not have, so the fetched data stays.
+    storage.resume();
+    await advanceTime(1_000);
+    expect(hook.result.current).toMatchInlineSnapshot(`['Ada Lovelace']`);
+    expect(persistentStorageErrors).toMatchInlineSnapshot(`[]`);
+  });
 });
 
 describe('recovering from an IndexedDB that stopped responding', () => {
@@ -1572,6 +1635,48 @@ describe('recovering from an IndexedDB that stopped responding', () => {
     expect(persistentStorageErrors).toMatchInlineSnapshot(`[]`);
   });
 
+  test('the page where a fresh database also stopped responding tries IndexedDB again a day later', async () => {
+    // Starts half a day early, so the day the test waits stays near the time
+    // the test envs expect.
+    vi.setSystemTime(TEST_INITIAL_TIME - 12 * 60 * 60 * 1000);
+
+    // First page load: the database stops answering.
+    let storage = freezeStorage();
+    const firstLoad = createDocumentApp('doc-hung-page', 1);
+    renderHook(() => firstLoad.env.apiStore.useDocument());
+    await advanceTime(4 * STALL_CHECK_INTERVAL_MS + 3_000);
+    storage.recoverLosingPendingWork();
+    closeApps();
+
+    // Second page load: the fresh database stops answering as well, which
+    // turns IndexedDB off on the device for a day. The user keeps this page
+    // open, and IndexedDB answers again meanwhile.
+    storage = freezeStorage();
+    const secondLoad = createDocumentApp('doc-hung-page', 2);
+    renderHook(() => secondLoad.env.apiStore.useDocument());
+    await advanceTime(4 * STALL_CHECK_INTERVAL_MS + 3_000);
+    expect(persistentStorageErrors).toHaveLength(2);
+    storage.recoverLosingPendingWork();
+    adapterOpenedDatabaseNames = [];
+
+    // Within the day, the page leaves IndexedDB alone.
+    editDocument(secondLoad.env, 3);
+    await flushAllTimers();
+    expect(adapterOpenedDatabaseNames).toMatchInlineSnapshot(`[]`);
+
+    // A day later the same page tries again, on yet another fresh database.
+    vi.setSystemTime(Date.now() + 24 * 60 * 60 * 1000);
+    editDocument(secondLoad.env, 4);
+    await flushAllTimers();
+    expect(
+      labelDatabaseNames(adapterOpenedDatabaseNames),
+    ).toMatchInlineSnapshot(`['db-tsdf-recovery-2']`);
+    expect(
+      await readPersistedEntries(`${databaseName}-tsdf-recovery-2`),
+    ).toMatchInlineSnapshot(`doc-hung-page/d: { value: 4 }`);
+    expect(persistentStorageErrors).toHaveLength(2);
+  });
+
   test('when the device cannot remember the stall, the report does not promise a fresh database', async () => {
     // `localStorage` is full, so the stall cannot be remembered.
     const setItem = vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
@@ -1625,6 +1730,43 @@ describe('recovering from an IndexedDB that stopped responding', () => {
     const adapter = createAdapter();
     const env = createDocumentStoreTestEnv(2, {
       id: 'doc-signed-out',
+      getSessionKey: () => false,
+      persistentStorage: { adapter, schema: documentSchema },
+    });
+    apps.push({ adapter, dispose: () => env.apiStore.dispose() });
+    renderHook(() => env.apiStore.useDocument());
+    await flushAllTimers();
+
+    expect(await listDatabaseNames()).toMatchInlineSnapshot(`[]`);
+    expect(persistentStorageErrors).toHaveLength(1);
+  });
+
+  test('a fresh database is still deleted after the app cleared localStorage, which held the recovery state of the device', async () => {
+    // A page load gave the database up, and the next one moved to a fresh
+    // database and stored the document there.
+    const storage = freezeStorage();
+    const stalledLoad = createDocumentApp('doc-cleared', 1);
+    renderHook(() => stalledLoad.env.apiStore.useDocument());
+    await waitUntilIndexedDbIsGivenUp();
+    storage.recoverLosingPendingWork();
+    closeApps();
+    const nextLoad = createDocumentApp('doc-cleared', 2);
+    renderHook(() => nextLoad.env.apiStore.useDocument());
+    await flushAllTimers();
+    closeApps();
+    expect(await listDatabaseNames()).toMatchInlineSnapshot(
+      `['db-tsdf-recovery-1']`,
+    );
+
+    // On sign-out the app clears localStorage, which makes the device forget
+    // it moved to the fresh database. The next day's signed-out page deletes
+    // that database in its startup cleanup, instead of leaving the signed-out
+    // user's cached data on the device for good.
+    localStorage.clear();
+    vi.setSystemTime(Date.now() + 13 * 60 * 60 * 1000);
+    const adapter = createAdapter();
+    const env = createDocumentStoreTestEnv(3, {
+      id: 'doc-cleared',
       getSessionKey: () => false,
       persistentStorage: { adapter, schema: documentSchema },
     });

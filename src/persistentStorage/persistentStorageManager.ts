@@ -2660,22 +2660,31 @@ export async function clearSessionStorage(
   sessionKey: string,
   adapter: StorageAdapter,
 ): Promise<void> {
-  if (adapter === 'local-sync') {
-    localPersistentStorage.clearSession(sessionKey);
-  } else {
-    await adapter.clearSession(sessionKey);
-    await runLocalStorageMutation(() => {
-      const sessionOfflineStatusKey = getStorageKey(
-        sessionKey,
-        OFFLINE_SESSION_STATUS_STORE_NAME,
-      );
-      localPersistentStorage.clearManifest(
-        localPersistentStorage.getManifestKeyForSingle(sessionOfflineStatusKey),
-      );
-    });
+  try {
+    if (adapter === 'local-sync') {
+      localPersistentStorage.clearSession(sessionKey);
+    } else {
+      // The rest is cleared even when the adapter fails, e.g. an IndexedDB
+      // given up on after it stopped responding
+      try {
+        await adapter.clearSession(sessionKey);
+      } finally {
+        await runLocalStorageMutation(() => {
+          const sessionOfflineStatusKey = getStorageKey(
+            sessionKey,
+            OFFLINE_SESSION_STATUS_STORE_NAME,
+          );
+          localPersistentStorage.clearManifest(
+            localPersistentStorage.getManifestKeyForSingle(
+              sessionOfflineStatusKey,
+            ),
+          );
+        });
+      }
+    }
+  } finally {
+    await clearRegisteredOfflineUploadStorage(sessionKey);
   }
-
-  await clearRegisteredOfflineUploadStorage(sessionKey);
 }
 
 /**

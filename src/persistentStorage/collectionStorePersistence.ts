@@ -29,6 +29,7 @@ import {
 } from './asyncStorageShared';
 import { createCompactLocalStorageEntry } from './compactLocalStorageEntry';
 import { isManagedLocalStorageEntryOfflineProtected } from './localStorageMetadata';
+import { getGlobalOfflineStatus } from './offline/sessionCoordinator';
 import { getSessionProtectedKeysSnapshot } from './offline/sessionProtectionRegistry';
 import type {
   AnyOfflineOperationDefinition,
@@ -51,8 +52,7 @@ import {
   keepEntriesWithinByteBudgetDuringIdle,
   removeAsyncMaintenanceEntriesIfUnchanged,
   serializeJsonForStorage,
-  getRestoreDeadline,
-  withRestoreDeadline,
+  awaitRestoreResults,
 } from './persistenceUtils';
 import { getDefaultMaxBytesForScope } from './persistentStorageDefaults';
 import {
@@ -138,9 +138,11 @@ type CollectionPersistenceSetup<
   attach(store: Store<TSFDCollectionState<ItemState, ItemPayload>>): void;
   maybeHydrateItems(itemKeys: string[]): Promise<boolean[]>;
   /**
-   * `waitForStorage`: wait for the read however slow storage is, for callers
-   * that need what it holds (offline replay, pending offline items) rather
-   * than a fetch waiting for the cache, which only waits a few seconds.
+   * Resolves after a few seconds at most, as a cache miss, for a fetch that
+   * waits for the cache: the read goes on, and restores what is still missing
+   * from the state when it answers. `waitForStorage` waits for the read
+   * however slow storage is, for callers that need what it holds (offline
+   * replay, pending offline items).
    */
   preloadItems(
     itemKeys: string[],
@@ -335,8 +337,6 @@ export function setupCollectionPersistence<
   // The async storage preloads asked for in the current tick, read together
   let preloadBatch: {
     itemKeys: string[];
-    /** Read without the restore deadline: a caller needs what storage holds */
-    waitForStorage: boolean;
     promise: Promise<Map<string, boolean>>;
   } | null = null;
   const persistedSnapshotByKey = new Map<string, string>();
@@ -379,11 +379,14 @@ export function setupCollectionPersistence<
 
   /**
    * Whether the session is offline, for a restore still waiting for storage
-   * at its deadline: its status, not the app's network detection, which can
-   * be async and starts a check on every call.
+   * at its deadline: the status it already has, without running the app's
+   * network detection again.
    */
   function isOfflineAtRestoreDeadline(): boolean {
-    return config.offline?.session.getOfflineStatus().isOfflineMode === true;
+    const sessionKey = config.offline?.session.getSessionKey() ?? false;
+    return (
+      sessionKey !== false && getGlobalOfflineStatus(sessionKey).isOfflineMode
+    );
   }
 
   function clearSaveTimer(): void {
@@ -952,16 +955,18 @@ export function setupCollectionPersistence<
    * A large restore is read in chunks, each one in its own task: reading and
    * validating thousands of items in one go blocks the main thread for
    * hundreds of milliseconds, while the user is trying to use the page.
+   *
+   * Only the items still missing from the state are restored: a fetch that
+   * stopped waiting for a slow read (`preloadItems`' deadline) may already
+   * have got newer data.
    */
   async function restorePersistedItems(
     itemKeys: string[],
     currentGeneration: number,
-    waitForStorage: boolean,
   ): Promise<Map<string, boolean>> {
     const resolved = new Map<string, boolean>();
     let toMaterialize: Parameters<typeof materializeHydratedItems>[0] = [];
     const isChunked = itemKeys.length > ITEM_RESTORE_CHUNK_SIZE;
-    const deadlineAt = waitForStorage ? null : getRestoreDeadline();
 
     for (
       let start = 0;
@@ -971,16 +976,11 @@ export function setupCollectionPersistence<
       const chunkKeys = isChunked
         ? itemKeys.slice(start, start + ITEM_RESTORE_CHUNK_SIZE)
         : itemKeys;
-      const cachedEntries = await withRestoreDeadline(
-        namespace.loadManyWithSizes(chunkKeys, { touch: 'coarse' }),
-        null,
-        deadlineAt,
-        isOfflineAtRestoreDeadline,
-      );
+      const cachedEntries = await namespace.loadManyWithSizes(chunkKeys, {
+        touch: 'coarse',
+      });
       // Nothing of a restore that a reset interrupted is available
       if (currentGeneration !== generation || !storeRef) return new Map();
-      // Storage is too slow to answer: the items left are fetched instead
-      if (cachedEntries === null) break;
 
       for (const [index, itemKey] of chunkKeys.entries()) {
         const cachedEntry = cachedEntries[index] ?? null;
@@ -1015,10 +1015,7 @@ export function setupCollectionPersistence<
    * read and restored in one store update, instead of one of each per caller:
    * every update copies the state and runs the selectors of all hooks.
    */
-  function preloadAsyncItem(
-    itemKey: string,
-    waitForStorage: boolean,
-  ): Promise<boolean> {
+  function preloadAsyncItem(itemKey: string): Promise<boolean> {
     const existingPromise = pendingPreloads.get(itemKey);
     if (existingPromise) return existingPromise;
 
@@ -1027,22 +1024,15 @@ export function setupCollectionPersistence<
     if (batch === null) {
       const newBatch: NonNullable<typeof preloadBatch> = {
         itemKeys: [],
-        waitForStorage,
         promise: Promise.resolve().then(() => {
           if (preloadBatch === newBatch) preloadBatch = null;
-          return restorePersistedItems(
-            newBatch.itemKeys,
-            currentGeneration,
-            newBatch.waitForStorage,
-          );
+          return restorePersistedItems(newBatch.itemKeys, currentGeneration);
         }),
       };
       batch = newBatch;
       preloadBatch = batch;
     }
     batch.itemKeys.push(itemKey);
-    // A caller that needs what storage holds makes the whole batch wait for it
-    if (waitForStorage) batch.waitForStorage = true;
 
     const promise = batch.promise
       .then((resolved) => resolved.get(itemKey) ?? false)
@@ -1065,15 +1055,16 @@ export function setupCollectionPersistence<
     const store = storeRef;
     if (!store) return itemKeys.map(() => false);
 
-    return Promise.all(
-      itemKeys.map((itemKey) => {
-        const existingItem = store.state[itemKey];
-        if (existingItem !== undefined) {
-          return Promise.resolve(existingItem !== null);
-        }
+    const results = itemKeys.map((itemKey) => {
+      const existingItem = store.state[itemKey];
+      if (existingItem !== undefined) return existingItem !== null;
 
-        return preloadAsyncItem(itemKey, waitForStorage);
-      }),
+      return preloadAsyncItem(itemKey);
+    });
+    return awaitRestoreResults(
+      results,
+      waitForStorage,
+      isOfflineAtRestoreDeadline,
     );
   }
 

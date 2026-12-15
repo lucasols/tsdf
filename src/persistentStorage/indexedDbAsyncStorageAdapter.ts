@@ -235,11 +235,16 @@ const indexedDbRecoveryStateSchema = rc_object({
 
 /**
  * Base database names given up on in this page after their database stopped
- * responding, with the error every later operation fails with. Shared by every
- * adapter of the page, so none opens a fresh database in a page where
- * IndexedDB already stopped responding, and the app hears about it once.
+ * responding, with the error every later operation fails with, until `until`
+ * (the end of the device's pause after repeated stalls, else the rest of the
+ * page). Shared by every adapter of the page, so none opens a fresh database
+ * in a page where IndexedDB already stopped responding, and the app hears
+ * about it once.
  */
-const givenUpIndexedDbDatabases = new Map<string, Error>();
+const givenUpIndexedDbDatabases = new Map<
+  string,
+  { error: Error; until: number }
+>();
 
 /**
  * Test-only: forgets what the page gave up on, as a page reload does. Prefer
@@ -304,19 +309,39 @@ function writeIndexedDbRecoveryState(
  * Name of the database of a recovery generation. The suffix is unlikely to
  * be a name an app gives another database of its own.
  */
+/** Between the base name and the generation of a fresh database's name. */
+const INDEXED_DB_GENERATION_SUFFIX = '-tsdf-recovery-';
+const GENERATION_NUMBER_REGEX = /^\d+$/;
+
 function getGenerationDatabaseName(
   baseDatabaseName: string,
   generation: number,
 ): string {
   return generation === 0
     ? baseDatabaseName
-    : `${baseDatabaseName}-tsdf-recovery-${generation}`;
+    : `${baseDatabaseName}${INDEXED_DB_GENERATION_SUFFIX}${generation}`;
 }
 
 /**
  * Name of the database the device uses now, or `null` while IndexedDB
  * persistence is disabled on the device.
  */
+/**
+ * Whether `name` is a database of `baseDatabaseName`: the base one or a fresh
+ * one opened after a stall.
+ */
+function isGenerationDatabaseName(
+  baseDatabaseName: string,
+  name: string,
+): boolean {
+  if (name === baseDatabaseName) return true;
+  const prefix = `${baseDatabaseName}${INDEXED_DB_GENERATION_SUFFIX}`;
+  return (
+    name.startsWith(prefix) &&
+    GENERATION_NUMBER_REGEX.test(name.slice(prefix.length))
+  );
+}
+
 function getCurrentDatabaseName(
   baseDatabaseName: string,
   state: IndexedDbRecoveryState | null,
@@ -1172,6 +1197,23 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
     if (factory.databases === undefined) return false;
 
     const databases = await indexedDB.databases();
+    // Databases left from another generation, e.g. the app cleared
+    // `localStorage` and with it the device's recovery state, so nothing
+    // else would ever delete them
+    const strayDatabaseNames = databases.flatMap(({ name }) =>
+      name !== undefined &&
+      name !== databaseName &&
+      // Those are deleted already, see `#scheduleAbandonedDatabasesDelete`
+      recoveryState?.p?.includes(name) !== true &&
+      isGenerationDatabaseName(this.databaseName, name)
+        ? [name]
+        : [],
+    );
+    if (strayDatabaseNames.length > 0) {
+      scheduleIdleCleanup(() =>
+        deleteAbandonedDatabases(this.databaseName, strayDatabaseNames),
+      );
+    }
     return databases.some(({ name }) => name === databaseName);
   }
 
@@ -2418,6 +2460,10 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
       return await run(database);
     } catch (error) {
       if (!isIndexedDbConnectionError(error)) throw error;
+      // Given up on meanwhile, e.g. by another operation that stalled: its
+      // connection was closed under this one, which was already reported
+      const givenUpError = this.#getUnavailableError();
+      if (givenUpError !== null) throw givenUpError;
       if (database !== undefined) this.#dropDatabase(database);
       if (!isRetry) return this.#withConnection(run, true);
       if (error instanceof Error && error.name === 'TimeoutError') {
@@ -2442,8 +2488,13 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
     }
     if (this.#unavailableError !== null) return this.#unavailableError;
 
-    const givenUpError = givenUpIndexedDbDatabases.get(this.databaseName);
-    return givenUpError === undefined ? null : this.#giveUp(givenUpError);
+    const givenUp = givenUpIndexedDbDatabases.get(this.databaseName);
+    if (givenUp === undefined) return null;
+    if (Date.now() >= givenUp.until) {
+      givenUpIndexedDbDatabases.delete(this.databaseName);
+      return null;
+    }
+    return this.#giveUp(givenUp.error, givenUp.until);
   }
 
   #scheduleAbandonedDatabasesDelete(
@@ -2483,26 +2534,30 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
     // Also when another tab already gave this database up and moved the
     // device on, or the device cannot remember the stall
     let consequence = 'persistence is off for the rest of this page';
+    let until = Infinity;
     if (
       stalledDatabaseName ===
       getGenerationDatabaseName(this.databaseName, state.g)
     ) {
       const stalls =
         now - state.t > INDEXED_DB_STALL_COUNT_RESET_MS ? 1 : state.n + 1;
-      const isDisabled = stalls >= 2;
+      const disabledUntil =
+        stalls >= 2 ? now + INDEXED_DB_DISABLED_AFTER_REPEATED_STALLS_MS : null;
       const isSaved = writeIndexedDbRecoveryState(this.databaseName, {
         g: state.g + 1,
         n: stalls,
         t: now,
-        ...(isDisabled
-          ? { u: now + INDEXED_DB_DISABLED_AFTER_REPEATED_STALLS_MS }
-          : {}),
+        ...(disabledUntil !== null ? { u: disabledUntil } : {}),
         p: [...(state.p ?? []), stalledDatabaseName],
       });
-      if (isSaved) {
-        consequence = isDisabled
-          ? 'a fresh database stopped responding too, so persistence is disabled on this device for 24 hours'
-          : 'persistence is off for the rest of this page; the next page load uses a fresh database';
+      if (isSaved && disabledUntil !== null) {
+        consequence =
+          'a fresh database stopped responding too, so persistence is disabled on this device for 24 hours';
+        // Tried again once that is over, like in the device's other tabs
+        until = disabledUntil;
+      } else if (isSaved) {
+        consequence =
+          'persistence is off for the rest of this page; the next page load uses a fresh database';
       }
     }
 
@@ -2510,8 +2565,8 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
       `IndexedDB operation made no progress, even on a new connection: ${consequence}.`,
     );
     error.name = 'TimeoutError';
-    givenUpIndexedDbDatabases.set(this.databaseName, error);
-    return this.#giveUp(markStorageErrorReportedOnce(error));
+    givenUpIndexedDbDatabases.set(this.databaseName, { error, until });
+    return this.#giveUp(markStorageErrorReportedOnce(error), until);
   }
 
   #giveUp(error: Error, until = Infinity): Error {
