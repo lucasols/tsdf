@@ -5,7 +5,10 @@ import {
   type TSDFDebugLogger,
   type TSDFPersistentStorageDebugOperation,
 } from '../debug';
-import { scheduleAsyncStorageStartupCleanup } from './asyncStorageAdapter';
+import {
+  clearAllAsyncStorageReadCaches,
+  scheduleAsyncStorageStartupCleanup,
+} from './asyncStorageAdapter';
 import {
   parsePersistedAsyncNamespaceKind,
   serializeProtectedRef,
@@ -2709,7 +2712,9 @@ export async function clearAllSessionStorage(
     opfsPersistentStorage,
   } = await import('./asyncStorageAdapters');
 
-  await Promise.all([
+  // Every cleanup runs to its end before a failure is thrown, e.g. the
+  // staged files are removed when IndexedDB was given up on
+  const results = await Promise.allSettled([
     clearSessionStorage(sessionKey, 'local-sync'),
     clearSessionStorage(sessionKey, opfsPersistentStorage),
     clearSessionStorage(sessionKey, indexedDbPersistentStorage),
@@ -2717,6 +2722,9 @@ export async function clearAllSessionStorage(
     // whose offline session was created since the page loaded
     opfsOfflineUploadAdapter.clearSession(sessionKey),
   ]);
+  for (const result of results) {
+    if (result.status === 'rejected') throw result.reason;
+  }
 }
 
 /** How long `resetPersistentStorage` waits for OPFS to remove its files. */
@@ -2734,14 +2742,19 @@ async function removeOpfsDirectory(name: string): Promise<void> {
 /**
  * Deletes everything TSDF stored on the device, in every session, for a
  * manual "reset local data" action: the cached data and the offline queues
- * of every store, and the files staged with `opfsOfflineUploadAdapter`.
+ * of the stores using `'local-sync'`, the built-in IndexedDB adapters or
+ * `opfsPersistentStorage`, and the files staged with
+ * `opfsOfflineUploadAdapter`. Custom adapters (`createAsyncStorageAdapter`)
+ * and custom upload adapters are not reached: their data is the app's to
+ * clear.
  *
  * Works when IndexedDB stopped responding, or is only slow: nothing waits
  * for IndexedDB. The device moves to fresh IndexedDB databases, and the
  * previous ones are deleted in the background, also on later page loads
  * until it succeeds. IndexedDB disabled on the device after it stopped
  * responding is tried again. OPFS is given at most 3 seconds to remove its
- * files; what it could not remove by then is left to the regular expiry.
+ * files; what it could not remove by then stays, cached data until the
+ * regular expiry and offline queues until they are sent.
  *
  * Changes that were not sent yet are lost, those queued offline included.
  * To ask the user first, check the offline work of each session, e.g.
@@ -2766,8 +2779,11 @@ async function removeOpfsDirectory(name: string): Promise<void> {
 export async function resetPersistentStorage(): Promise<void> {
   // First, so no write of the page lands after the data is removed
   markPersistentStorageReset();
-  moveIndexedDbStorageToFreshDatabases();
+  clearAllAsyncStorageReadCaches();
+  // Before the IndexedDB recovery state is written, so a `localStorage` full
+  // of TSDF data has room for it
   removeAllManagedLocalStorageEntries();
+  moveIndexedDbStorageToFreshDatabases();
 
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
   await Promise.race([

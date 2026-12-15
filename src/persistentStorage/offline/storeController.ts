@@ -1558,9 +1558,10 @@ export function createOfflineStoreController<
    * Waits for the queued work to be read before a fetch, at most until the
    * restore deadline of that read (see `withRestoreDeadline`): storage that
    * stopped responding must not hold back the network. A read that answers
-   * later is still applied, replaying its queue and showing its changes over
-   * the fetched data. Until then a fetch can start for an unsent creation, and
-   * fetched data can hide the queued changes.
+   * later is still applied: its changes are marked as pending and replayed,
+   * and the fetched data shows them once they are sent and revalidated. Until
+   * then a fetch can start for an unsent creation, and fetched data can hide
+   * the queued changes.
    */
   function waitForHydrationBeforeFetch(): Promise<void> {
     const hydration = hydrateIfNeeded();

@@ -723,7 +723,8 @@ function getLiveAsyncStorageReadCacheParticipants(): AsyncStorageReadCachePartic
   return liveParticipants;
 }
 
-function clearAllAsyncStorageReadCaches(): void {
+/** Drops what every async adapter of the page cached of its reads. */
+export function clearAllAsyncStorageReadCaches(): void {
   for (const participant of getLiveAsyncStorageReadCacheParticipants()) {
     participant.clearAllCachedReads();
   }

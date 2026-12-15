@@ -167,6 +167,12 @@ export function deleteAbandonedDatabases(
   }
 }
 
+/**
+ * The databases of the IndexedDB adapters created in the page, and the
+ * adapters, held weakly: an app that creates adapters again and again does
+ * not keep the old ones alive.
+ */
+const pageIndexedDbDatabaseNames = new Set<string>();
 /** What `resetPersistentStorage` needs from an IndexedDB adapter of the page. */
 type PageIndexedDbAdapter = {
   readonly databaseName: string;
@@ -174,13 +180,13 @@ type PageIndexedDbAdapter = {
   releaseConnection(): void;
 };
 
-/** The IndexedDB adapters created in the page. */
-const pageIndexedDbAdapters = new Set<PageIndexedDbAdapter>();
+const pageIndexedDbAdapters = new Set<WeakRef<PageIndexedDbAdapter>>();
 
 export function registerPageIndexedDbAdapter(
   adapter: PageIndexedDbAdapter,
 ): void {
-  pageIndexedDbAdapters.add(adapter);
+  pageIndexedDbDatabaseNames.add(adapter.databaseName);
+  pageIndexedDbAdapters.add(new WeakRef(adapter));
 }
 
 function listLocalStorageKeys(): string[] {
@@ -209,10 +215,14 @@ function listLocalStorageKeys(): string[] {
  * they don't hold the deletes back.
  */
 export function moveIndexedDbStorageToFreshDatabases(): void {
-  const baseDatabaseNames = new Set([DEFAULT_INDEXED_DB_NAME]);
-  for (const adapter of pageIndexedDbAdapters) {
-    baseDatabaseNames.add(adapter.databaseName);
-    adapter.releaseConnection();
+  const baseDatabaseNames = new Set([
+    DEFAULT_INDEXED_DB_NAME,
+    ...pageIndexedDbDatabaseNames,
+  ]);
+  for (const adapterRef of pageIndexedDbAdapters) {
+    const adapter = adapterRef.deref();
+    if (adapter === undefined) pageIndexedDbAdapters.delete(adapterRef);
+    else adapter.releaseConnection();
   }
   for (const key of listLocalStorageKeys()) {
     if (key.startsWith(INDEXED_DB_RECOVERY_KEY_PREFIX)) {
@@ -252,4 +262,5 @@ export function __resetPageIndexedDbAdaptersForTests(): void {
     throw new Error('[tsdf] __resetPageIndexedDbAdaptersForTests is test-only');
   }
   pageIndexedDbAdapters.clear();
+  pageIndexedDbDatabaseNames.clear();
 }

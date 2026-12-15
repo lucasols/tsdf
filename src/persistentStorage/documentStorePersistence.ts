@@ -9,7 +9,11 @@ import {
   parsePersistedDocumentData,
   parsePersistedStoreData,
 } from './parsePersistedData';
-import { getRestoreDeadline, withRestoreDeadline } from './persistenceUtils';
+import {
+  getRestoreDeadline,
+  trackRestoreRead,
+  withRestoreDeadline,
+} from './persistenceUtils';
 import {
   assertValidPersistentStoreName,
   createPersistentStorageDebugContext,
@@ -250,7 +254,7 @@ export function setupDocumentPersistence<
     return withRestoreDeadline(
       read,
       undefined,
-      getRestoreDeadline(),
+      getRestoreDeadline([read]),
       isOfflineAtRestoreDeadline,
     );
   }
@@ -300,7 +304,7 @@ export function setupDocumentPersistence<
         }
       });
 
-    return preloadPromise;
+    return trackRestoreRead(preloadPromise);
   }
 
   async function maybeHydrateFromStorage(): Promise<void> {

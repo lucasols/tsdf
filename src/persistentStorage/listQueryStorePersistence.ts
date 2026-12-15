@@ -65,6 +65,7 @@ import {
   removeAsyncMaintenanceEntriesIfUnchanged,
   serializeJsonForStorage,
   awaitRestoreResults,
+  trackRestoreRead,
   getRestoreDeadline,
   withRestoreDeadline,
 } from './persistenceUtils';
@@ -2425,7 +2426,7 @@ export function setupListQueryPersistence<
           pendingItemPreloads.delete(itemKey);
         }
       });
-    pendingItemPreloads.set(itemKey, promise);
+    pendingItemPreloads.set(itemKey, trackRestoreRead(promise));
     return promise;
   }
 
@@ -2595,7 +2596,7 @@ export function setupListQueryPersistence<
         }
       });
 
-    pendingQueryPreloads.set(queryKey, promise);
+    pendingQueryPreloads.set(queryKey, trackRestoreRead(promise));
     return promise;
   }
 
@@ -2608,11 +2609,13 @@ export function setupListQueryPersistence<
     }
 
     return awaitRestoreResults(
-      queryKeys.map((queryKey) =>
-        storeRef?.state.queries[queryKey] !== undefined
-          ? true
-          : preloadQuery(queryKey),
-      ),
+      queryKeys.map((queryKey) => {
+        if (storeRef?.state.queries[queryKey] !== undefined) return true;
+        const result = preloadQuery(queryKey);
+        // The shared read itself, whose deadline started with it, rather than
+        // the promise of this call
+        return pendingQueryPreloads.get(queryKey) ?? result;
+      }),
       waitForStorage,
       isOfflineAtRestoreDeadline,
     );

@@ -13,12 +13,37 @@ const MAINTENANCE_LOOP_CHUNK_SIZE = 25;
  */
 const RESTORE_DEADLINE_MS = 3_000;
 
+/** When each shared storage read of a restore stops being waited for. */
+const restoreReadDeadlines = new WeakMap<Promise<unknown>, number>();
+
 /**
- * When a restore starting now stops waiting for storage, for
- * `withRestoreDeadline`.
+ * Starts the restore deadline of a storage read that callers share when the
+ * read starts, so every caller waiting for it stops at the same time: a hook
+ * whose effect runs again on each rerender waits for it once, not 3 seconds
+ * more on every rerender.
  */
-export function getRestoreDeadline(): number {
-  return Date.now() + RESTORE_DEADLINE_MS;
+export function trackRestoreRead<T extends Promise<unknown>>(read: T): T {
+  restoreReadDeadlines.set(read, Date.now() + RESTORE_DEADLINE_MS);
+  return read;
+}
+
+/**
+ * When a restore stops waiting for storage, for `withRestoreDeadline`: the
+ * latest deadline of the shared `reads` it waits for (see
+ * `trackRestoreRead`), or a deadline starting now.
+ */
+export function getRestoreDeadline(
+  reads: Iterable<Promise<unknown>> = [],
+): number {
+  let deadline: number | undefined;
+  for (const read of reads) {
+    const readDeadline =
+      restoreReadDeadlines.get(read) ?? Date.now() + RESTORE_DEADLINE_MS;
+    if (deadline === undefined || readDeadline > deadline) {
+      deadline = readDeadline;
+    }
+  }
+  return deadline ?? Date.now() + RESTORE_DEADLINE_MS;
 }
 
 /**
@@ -64,12 +89,13 @@ export function awaitRestoreResults(
   isOffline: () => boolean,
 ): Promise<boolean[]> {
   const knownResults = results.map((result) => result === true);
-  if (results.every((result) => result === true || result === false)) {
-    return Promise.resolve(knownResults);
-  }
+  const pendingReads = filterAndMap(results, (result) =>
+    typeof result === 'boolean' ? false : result,
+  );
+  if (pendingReads.length === 0) return Promise.resolve(knownResults);
   const reads = Promise.all(
     results.map((result) =>
-      result === true || result === false ? Promise.resolve(result) : result,
+      typeof result === 'boolean' ? Promise.resolve(result) : result,
     ),
   );
   if (waitForStorage) return reads;
@@ -77,7 +103,7 @@ export function awaitRestoreResults(
   return withRestoreDeadline(
     reads,
     knownResults,
-    getRestoreDeadline(),
+    getRestoreDeadline(pendingReads),
     isOffline,
   );
 }

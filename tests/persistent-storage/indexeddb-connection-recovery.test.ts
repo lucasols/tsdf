@@ -1546,6 +1546,66 @@ describe('IndexedDB that stops responding does not hold back the network', () =>
     expect(hook.result.current).toMatchInlineSnapshot(`['Ada Lovelace']`);
     expect(persistentStorageErrors).toMatchInlineSnapshot(`[]`);
   });
+
+  test('collection items keep their few seconds of waiting for the cache when the screen rerenders meanwhile', async () => {
+    // A screen that rerenders often, e.g. on every keystroke or realtime
+    // update, while IndexedDB does not answer.
+    freezeStorage();
+    const { env } = createCollectionApp('col-rerender');
+    const hook = renderHook(
+      ({ renders }: { renders: number }) => ({
+        renders,
+        item: env.apiStore.useItem('a', {
+          selector: (item) => item?.value.name ?? null,
+        }).data,
+      }),
+      { initialProps: { renders: 0 } },
+    );
+
+    // Each rerender would otherwise start waiting 3 seconds again, and the
+    // fetch would only start once the screen stops rerendering.
+    for (const renders of range(1, 7)) {
+      await advanceTime(500);
+      hook.rerender({ renders });
+    }
+
+    // The fetch started 3 seconds after the first render, like without
+    // rerenders.
+    await advanceTime(500);
+    expect(hook.result.current).toMatchInlineSnapshot(`
+      item: 'Ada'
+      renders: 7
+    `);
+    expect(
+      env.serverTable.fetchHistory.map(({ startedAt }) => startedAt),
+    ).toMatchInlineSnapshot(`[3010]`);
+  });
+
+  test('list queries keep their few seconds of waiting for the cache when the screen rerenders meanwhile', async () => {
+    freezeStorage();
+    const { env } = createListQueryApp('list-rerender');
+    const hook = renderHook(
+      ({ renders }: { renders: number }) => ({
+        renders,
+        list: env.apiStore
+          .useListQuery({ tableId: 'users' })
+          .items.map((item) => item.name),
+      }),
+      { initialProps: { renders: 0 } },
+    );
+
+    for (const renders of range(1, 7)) {
+      await advanceTime(500);
+      hook.rerender({ renders });
+    }
+
+    // The list was fetched 3 seconds after the first render.
+    await advanceTime(500);
+    expect(hook.result.current).toMatchInlineSnapshot(`
+      list: ['Ada']
+      renders: 7
+    `);
+  });
 });
 
 /**

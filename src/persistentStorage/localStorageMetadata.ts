@@ -486,10 +486,6 @@ const managedLocalStorageGlobalMaintenanceSchema = rc_object({
 const removedStoresCleanupSchema = rc_record(rc_array(rc_string));
 
 /**
- * Reads which removed stores were already cleaned from each adapter. Throws
- * when `localStorage` is unavailable.
- */
-/**
  * Removes every `localStorage` entry TSDF owns, all under `tsdf.`: the data of
  * `'local-sync'` stores, offline queues and statuses, and their metadata, in
  * every session. Other keys of the origin are kept.
@@ -507,6 +503,10 @@ export function removeAllManagedLocalStorageEntries(): void {
 
 export type RemovedStoresCleanupMarker = Record<string, string[]>;
 
+/**
+ * Reads which removed stores were already cleaned from each adapter. Throws
+ * when `localStorage` is unavailable.
+ */
 export function readRemovedStoresCleanupMarker(): RemovedStoresCleanupMarker {
   return (
     readParsedMetadataJson(

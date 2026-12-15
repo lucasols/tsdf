@@ -53,6 +53,7 @@ import {
   removeAsyncMaintenanceEntriesIfUnchanged,
   serializeJsonForStorage,
   awaitRestoreResults,
+  trackRestoreRead,
 } from './persistenceUtils';
 import { getDefaultMaxBytesForScope } from './persistentStorageDefaults';
 import {
@@ -1041,7 +1042,7 @@ export function setupCollectionPersistence<
           pendingPreloads.delete(itemKey);
         }
       });
-    pendingPreloads.set(itemKey, promise);
+    pendingPreloads.set(itemKey, trackRestoreRead(promise));
     return promise;
   }
 
