@@ -51,6 +51,7 @@ import {
   keepEntriesWithinByteBudgetDuringIdle,
   removeAsyncMaintenanceEntriesIfUnchanged,
   serializeJsonForStorage,
+  getRestoreDeadline,
   withRestoreDeadline,
 } from './persistenceUtils';
 import { getDefaultMaxBytesForScope } from './persistentStorageDefaults';
@@ -940,6 +941,7 @@ export function setupCollectionPersistence<
     const resolved = new Map<string, boolean>();
     let toMaterialize: Parameters<typeof materializeHydratedItems>[0] = [];
     const isChunked = itemKeys.length > ITEM_RESTORE_CHUNK_SIZE;
+    const deadlineAt = getRestoreDeadline(isOfflineNetworkActive());
 
     for (
       let start = 0;
@@ -952,6 +954,7 @@ export function setupCollectionPersistence<
       const cachedEntries = await withRestoreDeadline(
         namespace.loadManyWithSizes(chunkKeys, { touch: 'coarse' }),
         null,
+        deadlineAt,
       );
       // Nothing of a restore that a reset interrupted is available
       if (currentGeneration !== generation || !storeRef) return new Map();

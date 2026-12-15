@@ -1295,7 +1295,7 @@ describe('IndexedDB that stops responding does not hold back the network', () =>
 
   test('a document shows the server data a few seconds after page load, and stores mounted after IndexedDB was given up fetch right away', async () => {
     freezeStorage();
-    const { adapter, env } = createDocumentApp('doc-frozen', 5);
+    const { env } = createDocumentApp('doc-frozen', 5);
     const hook = renderHook(
       () => env.apiStore.useDocument().data?.value ?? null,
     );
@@ -1320,9 +1320,11 @@ describe('IndexedDB that stops responding does not hold back the network', () =>
     );
 
     // A store mounted from now on does not wait for an IndexedDB known not to
-    // answer, and does not open it again.
+    // answer, and does not open it again, nor a fresh database: here with an
+    // adapter of its own on the same database (another
+    // `createIndexedDbPersistentStorage()` of the app).
     const opensBefore = adapterOpenedDatabaseNames.length;
-    const late = createDocumentApp('doc-frozen-late', 9, adapter).env;
+    const late = createDocumentApp('doc-frozen-late', 9).env;
     const lateHook = renderHook(
       () => late.apiStore.useDocument().data?.value ?? null,
     );
@@ -1428,6 +1430,34 @@ describe('IndexedDB that stops responding does not hold back the network', () =>
     expect(adapterOpenedDatabaseNames).toHaveLength(opensBefore);
     expect(persistentStorageErrors).toHaveLength(1);
   });
+
+  test('while the device is offline, a cache that answers after a few seconds is still shown', async () => {
+    // A previous visit cached the document.
+    const previousVisit = createOfflineDocumentApp('doc-offline-slow', 'idle');
+    renderHook(() => previousVisit.env.apiStore.useDocument());
+    await flushAllTimers();
+    closeApps();
+
+    // The page is reloaded offline, and IndexedDB is slow to answer.
+    network.setOffline();
+    const storage = freezeStorage();
+    const app = createOfflineDocumentApp('doc-offline-slow', 'idle');
+    const hook = renderHook(() => {
+      const { data, error } = app.env.apiStore.useDocument();
+      return { value: data?.value ?? null, error: error?.message ?? null };
+    });
+    await advanceTime(4_000);
+    storage.resume();
+    await advanceTime(100);
+
+    // No fetch can replace the cache while offline, so it is waited for
+    // instead of being given up after 3 seconds.
+    expect(hook.result.current).toMatchInlineSnapshot(`
+      error: null
+      value: 1
+    `);
+    expect(persistentStorageErrors).toMatchInlineSnapshot(`[]`);
+  });
 });
 
 describe('recovering from an IndexedDB that stopped responding', () => {
@@ -1462,12 +1492,14 @@ describe('recovering from an IndexedDB that stopped responding', () => {
     expect(hook.result.current).toBe(3);
     expect(
       labelDatabaseNames(adapterOpenedDatabaseNames),
-    ).toMatchInlineSnapshot(`['db-1']`);
+    ).toMatchInlineSnapshot(`['db-tsdf-recovery-1']`);
     expect(
-      await readPersistedEntries(`${databaseName}-1`),
+      await readPersistedEntries(`${databaseName}-tsdf-recovery-1`),
     ).toMatchInlineSnapshot(`doc-recover/d: { value: 3 }`);
     // The stuck database was deleted in idle time, without the page waiting.
-    expect(await listDatabaseNames()).toMatchInlineSnapshot(`['db-1']`);
+    expect(await listDatabaseNames()).toMatchInlineSnapshot(
+      `['db-tsdf-recovery-1']`,
+    );
     expect(persistentStorageErrors).toMatchInlineSnapshot(`[]`);
 
     // Later page loads keep using the fresh database.
@@ -1482,7 +1514,7 @@ describe('recovering from an IndexedDB that stopped responding', () => {
     expect(laterHook.result.current).toBe(3);
     expect(
       labelDatabaseNames(adapterOpenedDatabaseNames),
-    ).toMatchInlineSnapshot(`['db-1']`);
+    ).toMatchInlineSnapshot(`['db-tsdf-recovery-1']`);
   });
 
   test('when a fresh database stops responding too, IndexedDB is left alone on the device for a day', async () => {
@@ -1535,11 +1567,44 @@ describe('recovering from an IndexedDB that stopped responding', () => {
     await flushAllTimers();
     expect(
       labelDatabaseNames(adapterOpenedDatabaseNames),
-    ).toMatchInlineSnapshot(`['db-2']`);
+    ).toMatchInlineSnapshot(`['db-tsdf-recovery-2']`);
     expect(
-      await readPersistedEntries(`${databaseName}-2`),
+      await readPersistedEntries(`${databaseName}-tsdf-recovery-2`),
     ).toMatchInlineSnapshot(`doc-hung-device/d: { value: 5 }`);
     expect(persistentStorageErrors).toMatchInlineSnapshot(`[]`);
+  });
+
+  test('when the device cannot remember the stall, the report does not promise a fresh database', async () => {
+    // `localStorage` is full, so the stall cannot be remembered.
+    const setItem = vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
+      throw new DOMException(
+        'The quota has been exceeded.',
+        'QuotaExceededError',
+      );
+    });
+    const storage = freezeStorage();
+    const stalledLoad = createDocumentApp('doc-no-memory', 1);
+    renderHook(() => stalledLoad.env.apiStore.useDocument());
+    await waitUntilIndexedDbIsGivenUp();
+
+    expect(persistentStorageErrors).toMatchInlineSnapshot(
+      `- 'TimeoutError: IndexedDB operation made no progress, even on a new connection: persistence is off for the rest of this page.'`,
+    );
+
+    // The next page load opens the same database again.
+    setItem.mockRestore();
+    storage.recoverLosingPendingWork();
+    closeApps();
+    adapterOpenedDatabaseNames = [];
+    const nextLoad = createDocumentApp('doc-no-memory', 1);
+    const nextHook = renderHook(
+      () => nextLoad.env.apiStore.useDocument().data?.value ?? null,
+    );
+    await flushAllTimers();
+    expect(nextHook.result.current).toBe(1);
+    expect(
+      labelDatabaseNames(adapterOpenedDatabaseNames),
+    ).toMatchInlineSnapshot(`['db']`);
   });
 
   test('a delete of the stuck database that hangs is tried again on later page loads', async () => {
@@ -1568,7 +1633,9 @@ describe('recovering from an IndexedDB that stopped responding', () => {
     await flushAllTimers();
     expect(hook.result.current).toBe(2);
     expect(deleteDatabase).toHaveBeenCalledTimes(1);
-    expect(await listDatabaseNames()).toMatchInlineSnapshot(`['db', 'db-1']`);
+    expect(await listDatabaseNames()).toMatchInlineSnapshot(
+      `['db', 'db-tsdf-recovery-1']`,
+    );
     closeApps();
 
     // The page load after that deletes it.
@@ -1576,7 +1643,9 @@ describe('recovering from an IndexedDB that stopped responding', () => {
     renderHook(() => laterLoad.env.apiStore.useDocument());
     await flushAllTimers();
     expect(deleteDatabase).toHaveBeenCalledTimes(2);
-    expect(await listDatabaseNames()).toMatchInlineSnapshot(`['db-1']`);
+    expect(await listDatabaseNames()).toMatchInlineSnapshot(
+      `['db-tsdf-recovery-1']`,
+    );
     closeApps();
 
     // Once deleted, it is not tried anymore.

@@ -63,6 +63,7 @@ import {
   keepEntriesWithinByteBudgetDuringIdle,
   removeAsyncMaintenanceEntriesIfUnchanged,
   serializeJsonForStorage,
+  getRestoreDeadline,
   withRestoreDeadline,
 } from './persistenceUtils';
 import { getDefaultMaxBytesForScope } from './persistentStorageDefaults';
@@ -2318,6 +2319,7 @@ export function setupListQueryPersistence<
     const resolved = new Map<string, boolean>();
     let toMaterialize: Parameters<typeof materializeHydratedItemStates>[0] = [];
     const isChunked = itemKeys.length > ITEM_RESTORE_CHUNK_SIZE;
+    const deadlineAt = getRestoreDeadline(isOfflineNetworkActive());
 
     for (
       let start = 0;
@@ -2330,6 +2332,7 @@ export function setupListQueryPersistence<
       const cachedEntries = await withRestoreDeadline(
         itemNamespace.loadManyWithSizes(chunkKeys, { touch: 'coarse' }),
         null,
+        deadlineAt,
       );
       // Nothing of a restore that a reset interrupted is available
       if (currentGeneration !== generation || !storeRef) return new Map();
@@ -2438,6 +2441,7 @@ export function setupListQueryPersistence<
     const cachedQueries = await withRestoreDeadline(
       queryNamespace.loadMany(queryKeys, { touch: 'coarse' }),
       null,
+      getRestoreDeadline(isOfflineNetworkActive()),
     );
     // Storage too slow to answer: the queries are fetched instead
     if (cachedQueries === null) return availableQueryKeys;
@@ -2612,6 +2616,7 @@ export function setupListQueryPersistence<
                 order: 'key',
               }),
               [],
+              getRestoreDeadline(isOfflineNetworkActive()),
             );
             itemKeys = metadataEntries.flatMap((entry) => {
               const payload = validatePayloadWithSchema(

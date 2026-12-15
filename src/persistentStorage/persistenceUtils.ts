@@ -7,21 +7,39 @@ const MAINTENANCE_SORT_CHUNK_SIZE = 100;
 const MAINTENANCE_LOOP_CHUNK_SIZE = 25;
 
 /**
- * Longest a read of cached data that a fetch waits for may take: the cache
+ * Longest a restore of cached data that a fetch waits for may take: the cache
  * only spares a loading state, it must never hold back the network (e.g.
  * IndexedDB that stopped responding is only given up on after a minute).
  */
-const RESTORE_READ_DEADLINE_MS = 3_000;
+const RESTORE_DEADLINE_MS = 3_000;
+
+/**
+ * When a restore starting now stops waiting for storage, for
+ * `withRestoreDeadline`. `null` while the device is offline: no fetch can
+ * replace the cache then, so the restore waits for it however slow it is.
+ */
+export function getRestoreDeadline(isOffline: boolean): number | null {
+  return isOffline ? null : Date.now() + RESTORE_DEADLINE_MS;
+}
 
 /**
  * Resolves with `miss` when the read of cached data the store restores from
- * does not settle in time, so the fetch waiting for the restore starts. What
- * the read returns later is dropped: the store may already hold newer data.
+ * does not settle by `deadlineAt` (from `getRestoreDeadline`, shared by the
+ * reads of one restore), so the fetch waiting for the restore starts. What the
+ * read returns later is dropped: the store may already hold newer data.
  */
-export function withRestoreDeadline<T>(read: Promise<T>, miss: T): Promise<T> {
+export function withRestoreDeadline<T>(
+  read: Promise<T>,
+  miss: T,
+  deadlineAt: number | null,
+): Promise<T> {
+  if (deadlineAt === null) return read;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<T>((resolve) => {
-    timer = setTimeout(() => resolve(miss), RESTORE_READ_DEADLINE_MS);
+    timer = setTimeout(
+      () => resolve(miss),
+      Math.max(0, deadlineAt - Date.now()),
+    );
   });
   return Promise.race([read, deadline]).finally(() => clearTimeout(timer));
 }

@@ -1,4 +1,5 @@
 import { opfsOfflineUploadAdapter } from '../../src/main';
+import { __resetGivenUpIndexedDbDatabasesForTests } from '../../src/persistentStorage/indexedDbAsyncStorageAdapter';
 import { __resetSessionOfflineCoordinatorRegistryForTests } from '../../src/persistentStorage/offline/sessionCoordinator';
 import { __resetSessionProtectedKeysSnapshotForTests } from '../../src/persistentStorage/offline/sessionProtectionRegistry';
 import { __resetOfflineUploadRegistryForTests } from '../../src/persistentStorage/offlineUploadRegistry';
@@ -12,6 +13,7 @@ export function resetSessionForTests(
   __resetSessionOfflineCoordinatorRegistryForTests();
   __resetSessionProtectedKeysSnapshotForTests();
   __resetOfflineUploadRegistryForTests();
+  __resetGivenUpIndexedDbDatabasesForTests();
   resetExpirationScanTracking();
 
   if (options.clearStorage) {

@@ -8,7 +8,7 @@ import {
   parsePersistedDocumentData,
   parsePersistedStoreData,
 } from './parsePersistedData';
-import { withRestoreDeadline } from './persistenceUtils';
+import { getRestoreDeadline, withRestoreDeadline } from './persistenceUtils';
 import {
   assertValidPersistentStoreName,
   createPersistentStorageDebugContext,
@@ -232,7 +232,11 @@ export function setupDocumentPersistence<
     if (currentState.status !== 'idle' || currentState.data !== null) return;
 
     const currentGeneration = generation;
-    preloadPromise = withRestoreDeadline(handle.load({ touch: 'coarse' }), null)
+    preloadPromise = withRestoreDeadline(
+      handle.load({ touch: 'coarse' }),
+      null,
+      getRestoreDeadline(isOfflineNetworkActive()),
+    )
       .then((cached) => {
         if (!cached || currentGeneration !== generation || !storeRef) return;
 
