@@ -195,6 +195,11 @@ When an operation stops answering on a new connection too, IndexedDB is given up
 
 Cached data and offline work stored in a database that is abandoned for a fresh one are not recovered. The page's queued mutations stay in memory and are still sent if the connection comes back before the page is closed. The ones queued after IndexedDB was given up on are flagged as not stored on the device (see [Offline - Changes not stored on the device](./offline.md#changes-not-stored-on-the-device)); the ones queued before are not: they are still in the database, which the next page load tries again after a first stall, but are lost if the database is abandoned before they are sent. This includes a tab that was still working on the old database when the device moved on: its queued mutations that only exist in that database are lost once the database is deleted.
 
+The give-up also covers the offline queue, which the page can no longer update. Two consequences follow when IndexedDB answers again later in the same page, before a reload:
+
+- Queued mutations stored before the give-up are still sent, but their queue entries cannot be removed. The next page load, which reopens the same database after a first stall, sends them again, so an older change can be applied again over a newer one. Prefer idempotent mutation endpoints (see [Offline](./offline.md)).
+- A store first used after the give-up reads an empty queue. The cleanup of staged offline uploads can then remove the files of a queued mutation stored before the give-up, which then fails on a later page load with a missing upload.
+
 This only starts when an operation makes no progress at all. For an IndexedDB that is only slow, or cached data that is wrong, the app can offer a manual reset: see [Resetting the device's stored data](#resetting-the-devices-stored-data).
 
 #### When a write fails
