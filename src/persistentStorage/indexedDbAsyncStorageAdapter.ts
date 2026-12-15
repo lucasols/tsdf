@@ -873,6 +873,8 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
   #scheduledAbandonedDatabasesDelete = false;
   /** Name of the database the last connection was opened to. */
   #openedDatabaseName: string;
+  /** When the page that uses this adapter loaded, for `#giveUpAfterStall`. */
+  readonly #createdAt = Date.now();
   readonly #instrumentation: IndexedDbDriverInstrumentation | undefined;
 
   readonly databaseName: string;
@@ -2411,10 +2413,17 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
     // device on, or the device cannot remember the stall
     let consequence = 'persistence is off for the rest of this page';
     let until = Infinity;
-    if (
+    const isCurrentDatabase =
       stalledDatabaseName ===
-      getGenerationDatabaseName(this.databaseName, state.g)
-    ) {
+      getGenerationDatabaseName(this.databaseName, state.g);
+    if (isCurrentDatabase && state.n > 0 && this.#createdAt < state.t) {
+      // A tab open since before the stall the device recorded stalls in the
+      // same incident (IndexedDB hangs for every tab at once): it is not one
+      // more stall, which would abandon the database the next page load
+      // should try again
+      consequence =
+        'persistence is off for the rest of this page; the next page load tries it again';
+    } else if (isCurrentDatabase) {
       const stalls =
         now - state.t > INDEXED_DB_STALL_COUNT_RESET_MS ? 1 : state.n + 1;
       // A first stall is often temporary (a tab back from the background, a

@@ -253,7 +253,7 @@ export function setupDocumentPersistence<
 
     return withRestoreDeadline(
       read,
-      undefined,
+      () => undefined,
       getRestoreDeadline([read]),
       isOfflineAtRestoreDeadline,
     );

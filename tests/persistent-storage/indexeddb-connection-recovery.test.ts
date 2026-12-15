@@ -18,7 +18,10 @@ import {
   vi,
   type MockInstance,
 } from 'vitest';
-import { createIndexedDbPersistentStorageForTests } from '../../src/persistentStorage/indexedDbAsyncStorageAdapter';
+import {
+  __resetGivenUpIndexedDbDatabasesForTests,
+  createIndexedDbPersistentStorageForTests,
+} from '../../src/persistentStorage/indexedDbAsyncStorageAdapter';
 import { resetPersistentStorage } from '../../src/persistentStorage/persistentStorageManager';
 import type { PersistentStorageSchema } from '../../src/persistentStorage/types';
 import { createStoreManager } from '../../src/storeManager';
@@ -1266,8 +1269,16 @@ function measureSettleTime(promise: Promise<unknown>): { elapsedMs?: number } {
 }
 
 /** Database names with the test's random base name shown as `db`. */
+/** The generation a reset moves to: the time of the reset. */
+const RESET_GENERATION_SUFFIX = /-tsdf-recovery-\d{13}$/;
+
 function labelDatabaseNames(names: string[]): string[] {
-  return names.map((name) => `db${name.slice(databaseName.length)}`);
+  return names.map((name) =>
+    `db${name.slice(databaseName.length)}`.replace(
+      RESET_GENERATION_SUFFIX,
+      '-tsdf-recovery-<reset time>',
+    ),
+  );
 }
 
 /** Names of the test's databases on the device, labeled as `db…`. */
@@ -1581,6 +1592,34 @@ describe('IndexedDB that stops responding does not hold back the network', () =>
     ).toMatchInlineSnapshot(`[3010]`);
   });
 
+  test('an item keeps its few seconds of waiting for the cache when the other items of the screen keep changing', async () => {
+    // A screen that shows item a next to an item the user keeps changing
+    // (e.g. with a picker), while IndexedDB does not answer.
+    freezeStorage();
+    const { env } = createCollectionApp('col-changing-items');
+    const hook = renderHook(
+      ({ other }: { other: string }) =>
+        env.apiStore
+          .useMultipleItems([{ payload: 'a' }, { payload: other }])
+          .map((item) => item.data?.value.name ?? null),
+      { initialProps: { other: 'b' } },
+    );
+
+    // Each item the screen asks for waits for the cache from when it was
+    // first asked for: item a must not wait for the newest one.
+    for (const other of ['c', 'd', 'b']) {
+      await advanceTime(1_000);
+      hook.rerender({ other });
+    }
+    await advanceTime(1_000);
+    expect(hook.result.current).toMatchInlineSnapshot(`['Ada', 'Grace']`);
+    expect(
+      env.serverTable.fetchHistory.flatMap((entry) =>
+        entry.type === 'fetch' ? [`${entry.itemId} ${entry.startedAt}`] : [],
+      ),
+    ).toMatchInlineSnapshot(`['a 3010', 'd 3010', 'b 3010']`);
+  });
+
   test('list queries keep their few seconds of waiting for the cache when the screen rerenders meanwhile', async () => {
     freezeStorage();
     const { env } = createListQueryApp('list-rerender');
@@ -1795,6 +1834,47 @@ describe('recovering from an IndexedDB that stopped responding', () => {
       await readPersistedEntries(`${databaseName}-tsdf-recovery-2`),
     ).toMatchInlineSnapshot(`doc-hung-page/d: { value: 4 }`);
     expect(persistentStorageErrors).toHaveLength(3);
+  });
+
+  test('the tabs open while IndexedDB stops responding count as one stall, so the next page load still tries the same database again', async () => {
+    // A previous visit cached a document.
+    const previousVisit = createDocumentApp('doc-tabs', 1);
+    renderHook(() => previousVisit.env.apiStore.useDocument());
+    await flushAllTimers();
+    closeApps();
+
+    // Two tabs of the app are open when IndexedDB stops answering for every
+    // tab at once. The first one gives up on it.
+    const storage = freezeStorage();
+    const firstTab = createDocumentApp('doc-tabs', 2);
+    const secondTab = createDocumentApp('doc-tabs', 2);
+    renderHook(() => firstTab.env.apiStore.useDocument());
+    await waitUntilIndexedDbIsGivenUp();
+
+    // The user switches to the other tab, a page of its own, which then gives
+    // up on IndexedDB too. It was open before the stall the first tab
+    // recorded, so it is the same incident, not a second stall.
+    __resetGivenUpIndexedDbDatabasesForTests();
+    renderHook(() => secondTab.env.apiStore.useDocument());
+    await waitUntilIndexedDbIsGivenUp();
+    expect(persistentStorageErrors).toMatchInlineSnapshot(`
+      - 'TimeoutError: IndexedDB operation made no progress, even on a new connection: persistence is off for the rest of this page; the next page load tries it again.'
+      - 'TimeoutError: IndexedDB operation made no progress, even on a new connection: persistence is off for the rest of this page; the next page load tries it again.'
+    `);
+
+    // The next page load opens the same database, with the cached document.
+    storage.recoverLosingPendingWork();
+    closeApps();
+    adapterOpenedDatabaseNames = [];
+    const nextLoad = createDocumentApp('doc-tabs', 3);
+    const hook = renderHook(
+      () => nextLoad.env.apiStore.useDocument().data?.value ?? null,
+    );
+    await advanceTime(50);
+    expect(hook.result.current).toBe(1);
+    expect(
+      labelDatabaseNames(adapterOpenedDatabaseNames),
+    ).toMatchInlineSnapshot(`['db']`);
   });
 
   test('when the device cannot remember the stall, the report does not promise a fresh database', async () => {
@@ -2031,6 +2111,7 @@ describe('resetting persistent storage', () => {
     const stuckLoad = createDocumentApp('doc-reset', 2);
     renderHook(() => stuckLoad.env.apiStore.useDocument());
     await advanceTime(5_000);
+    const resetAt = Date.now();
     const resetSettleTime = measureSettleTime(resetPersistentStorage());
     await advanceTime(100);
     // Nothing waits for IndexedDB
@@ -2060,12 +2141,12 @@ describe('resetting persistent storage', () => {
     expect(hook.result.current).toBe(4);
     expect(
       labelDatabaseNames(adapterOpenedDatabaseNames),
-    ).toMatchInlineSnapshot(`['db-tsdf-recovery-1']`);
+    ).toMatchInlineSnapshot(`['db-tsdf-recovery-<reset time>']`);
     expect(await listDatabaseNames()).toMatchInlineSnapshot(
-      `['db-tsdf-recovery-1']`,
+      `['db-tsdf-recovery-<reset time>']`,
     );
     expect(
-      await readPersistedEntries(`${databaseName}-tsdf-recovery-1`),
+      await readPersistedEntries(`${databaseName}-tsdf-recovery-${resetAt}`),
     ).toMatchInlineSnapshot(`doc-reset/d: { value: 4 }`);
     // The user stays logged in.
     expect(listLocalStorageKeys()).toMatchInlineSnapshot(`
@@ -2102,9 +2183,9 @@ describe('resetting persistent storage', () => {
     await flushAllTimers();
     expect(
       labelDatabaseNames(adapterOpenedDatabaseNames),
-    ).toMatchInlineSnapshot(`['db-tsdf-recovery-3']`);
+    ).toMatchInlineSnapshot(`['db-tsdf-recovery-<reset time>']`);
     expect(await listDatabaseNames()).toMatchInlineSnapshot(
-      `['db-tsdf-recovery-3']`,
+      `['db-tsdf-recovery-<reset time>']`,
     );
     expect(persistentStorageErrors).toHaveLength(3);
   });

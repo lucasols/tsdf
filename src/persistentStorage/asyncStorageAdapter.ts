@@ -27,6 +27,7 @@ import {
   serializeJsonForStorage,
 } from './persistenceUtils';
 import { getDefaultMaxBytesForScope } from './persistentStorageDefaults';
+import { getPersistentStorageResetError } from './persistentStorageResetState';
 import { logPersistentStorageQuotaCleanup } from './quotaDebug';
 import { scheduleInitialMaintenanceCleanup } from './scheduleIdleCleanup';
 import { getOfflineSessionStatusStorageKey } from './storageEntryPrefixes';
@@ -2414,6 +2415,8 @@ class ManagedAsyncStorageAdapter implements AsyncStorageAdapter {
   }
 
   #writeMaintenanceState(state: AsyncStorageMaintenanceState): void {
+    // A cleanup that ran while the reset removed the data saw nothing to clean
+    if (getPersistentStorageResetError() !== null) return;
     try {
       localStorage.setItem(
         ASYNC_MAINTENANCE_LOCAL_STORAGE_KEY,

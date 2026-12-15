@@ -525,6 +525,8 @@ export function readRemovedStoresCleanupMarker(): RemovedStoresCleanupMarker {
 export function writeRemovedStoresCleanupMarker(
   marker: RemovedStoresCleanupMarker,
 ): void {
+  // A cleanup that ran while the reset removed the data saw nothing to clean
+  if (getPersistentStorageResetError() !== null) return;
   try {
     localStorage.setItem(REMOVED_STORES_CLEANUP_KEY, JSON.stringify(marker));
   } catch {

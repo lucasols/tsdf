@@ -1569,7 +1569,7 @@ export function createOfflineStoreController<
     if (deadline === null) return hydration;
     return withRestoreDeadline(
       hydration,
-      undefined,
+      () => undefined,
       deadline.at,
       deadline.isOffline,
     );

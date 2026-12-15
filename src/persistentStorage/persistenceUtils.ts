@@ -29,8 +29,10 @@ export function trackRestoreRead<T extends Promise<unknown>>(read: T): T {
 
 /**
  * When a restore stops waiting for storage, for `withRestoreDeadline`: the
- * latest deadline of the shared `reads` it waits for (see
- * `trackRestoreRead`), or a deadline starting now.
+ * earliest deadline of the shared `reads` it waits for (see
+ * `trackRestoreRead`), or a deadline starting now. The earliest, so a caller
+ * that keeps adding entries to the reads it waits for (e.g. a list of items
+ * that changes every second) still fetches the first ones on time.
  */
 export function getRestoreDeadline(
   reads: Iterable<Promise<unknown>> = [],
@@ -39,7 +41,7 @@ export function getRestoreDeadline(
   for (const read of reads) {
     const readDeadline =
       restoreReadDeadlines.get(read) ?? Date.now() + RESTORE_DEADLINE_MS;
-    if (deadline === undefined || readDeadline > deadline) {
+    if (deadline === undefined || readDeadline < deadline) {
       deadline = readDeadline;
     }
   }
@@ -47,31 +49,35 @@ export function getRestoreDeadline(
 }
 
 /**
- * Resolves with `miss` when the read of cached data the store restores from
- * does not settle by `deadlineAt` (from `getRestoreDeadline`, shared by the
- * reads of one restore), so the fetch waiting for the restore starts. What the
- * read returns later is dropped: the store may already hold newer data.
+ * Resolves with `getMiss()` when the read of cached data the store restores
+ * from does not settle by `deadlineAt` (from `getRestoreDeadline`, shared by
+ * the reads of one restore), so the fetch waiting for the restore starts.
+ * What the read returns later is dropped: the store may already hold newer
+ * data.
  *
  * `deadlineAt` `null` waits for the read. So does a read still pending at the
  * deadline while `isOffline()`: no fetch can replace the cache then, so it is
- * waited for however slow it is. The status is checked then, not at the start,
- * since it may only be known, or change, while the read runs.
+ * waited for, and checked again every few seconds, so a device back online
+ * fetches. The status is checked then, not at the start, since it may only be
+ * known, or change, while the read runs.
  */
 export function withRestoreDeadline<T>(
   read: Promise<T>,
-  miss: T,
+  getMiss: () => T,
   deadlineAt: number | null,
   isOffline: () => boolean,
 ): Promise<T> {
   if (deadlineAt === null) return read;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<T>((resolve) => {
-    timer = setTimeout(
-      () => {
-        if (!isOffline()) resolve(miss);
-      },
-      Math.max(0, deadlineAt - Date.now()),
-    );
+    const check = () => {
+      if (isOffline()) {
+        timer = setTimeout(check, RESTORE_DEADLINE_MS);
+      } else {
+        resolve(getMiss());
+      }
+    };
+    timer = setTimeout(check, Math.max(0, deadlineAt - Date.now()));
   });
   return Promise.race([read, deadline]).finally(() => clearTimeout(timer));
 }
@@ -80,19 +86,30 @@ export function withRestoreDeadline<T>(
  * Waits for the results of a restore of several entries, where `true` and
  * `false` are already known (e.g. the entry is in the state) and a promise is
  * a read of storage. Unless `waitForStorage`, the reads are only waited for
- * until the restore deadline, then count as misses (see
- * `withRestoreDeadline`); with no read, no deadline is set up at all.
+ * until the restore deadline (see `withRestoreDeadline`): the entries whose
+ * read has not answered by then count as misses, the others keep their
+ * result. With no read, no deadline is set up at all.
  */
 export function awaitRestoreResults(
   results: Array<boolean | Promise<boolean>>,
   waitForStorage: boolean,
   isOffline: () => boolean,
 ): Promise<boolean[]> {
-  const knownResults = results.map((result) => result === true);
-  const pendingReads = filterAndMap(results, (result) =>
-    typeof result === 'boolean' ? false : result,
-  );
-  if (pendingReads.length === 0) return Promise.resolve(knownResults);
+  const settledResults = results.map((result) => result === true);
+  const pendingReads: Promise<boolean>[] = [];
+  for (const [index, result] of results.entries()) {
+    if (typeof result === 'boolean') continue;
+    pendingReads.push(result);
+    if (!waitForStorage) {
+      result.then(
+        (isAvailable) => {
+          settledResults[index] = isAvailable;
+        },
+        () => {},
+      );
+    }
+  }
+  if (pendingReads.length === 0) return Promise.resolve(settledResults);
   const reads = Promise.all(
     results.map((result) =>
       typeof result === 'boolean' ? Promise.resolve(result) : result,
@@ -102,7 +119,7 @@ export function awaitRestoreResults(
 
   return withRestoreDeadline(
     reads,
-    knownResults,
+    () => [...settledResults],
     getRestoreDeadline(pendingReads),
     isOffline,
   );

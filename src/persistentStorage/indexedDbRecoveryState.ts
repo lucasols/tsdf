@@ -244,7 +244,10 @@ export function moveIndexedDbStorageToFreshDatabases(): void {
       ? previousAbandonedDatabaseNames
       : [...previousAbandonedDatabaseNames, databaseName];
     writeIndexedDbRecoveryState(baseDatabaseName, {
-      g: generation + 1,
+      // Not just the next one: a device that forgot the recovery state (the
+      // app cleared `localStorage`) may still have that database, with the
+      // data and queued changes of before an earlier reset
+      g: Math.max(generation + 1, Date.now()),
       n: 0,
       t: 0,
       p: abandonedDatabaseNames,

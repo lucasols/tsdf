@@ -889,6 +889,13 @@ export function setupCollectionPersistence<
       return false;
     }
 
+    // An item a fetch already put in the state (the restore's deadline
+    // passed) is not counted as restored: a save would otherwise remove its
+    // stored entry while the fetch has not loaded it, e.g. when the server is
+    // unreachable
+    const existingItem = storeRef.state[itemKey];
+    if (existingItem) return true;
+
     rememberHydratedItem(itemKey, cached, storedSizeBytes);
     // A restored item is stored as what it was restored from: the next save
     // doesn't have to serialize every restored item to find that out
@@ -906,9 +913,7 @@ export function setupCollectionPersistence<
       });
     }
 
-    if (storeRef.state[itemKey] !== undefined) {
-      return storeRef.state[itemKey] !== null;
-    }
+    if (existingItem === null) return false;
 
     // Frozen here, with the chunk the item was read in, instead of with all
     // the items of the restore when they are written to the store

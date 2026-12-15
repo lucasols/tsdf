@@ -2258,6 +2258,15 @@ export function setupListQueryPersistence<
       return false;
     }
 
+    // An item a fetch already put in the state (the restore's deadline
+    // passed) is not counted as restored: a save would otherwise remove its
+    // stored entry while the fetch has not loaded it, e.g. when the server is
+    // unreachable
+    const existingItemQuery = storeRef.state.itemQueries[itemKey];
+    if (existingItemQuery) {
+      return storeRef.state.items[itemKey] !== undefined;
+    }
+
     rememberHydratedItem(itemKey, cached, itemState, storedSizeBytes);
     // A restored item is stored as what it was restored from: the next save
     // doesn't have to serialize every restored item to find that out
@@ -2280,12 +2289,7 @@ export function setupListQueryPersistence<
       });
     }
 
-    if (storeRef.state.itemQueries[itemKey] !== undefined) {
-      return (
-        storeRef.state.itemQueries[itemKey] !== null &&
-        storeRef.state.items[itemKey] !== undefined
-      );
-    }
+    if (existingItemQuery === null) return false;
 
     // Frozen here, with the chunk the item was read in, instead of with all
     // the items of the restore when they are written to the store
@@ -2484,7 +2488,11 @@ export function setupListQueryPersistence<
     }
     const activeStore = storeRef;
     const persistedQueries: Array<
-      [string, ParsedPersistedListQueryData<QueryPayload>]
+      [
+        string,
+        ParsedPersistedListQueryData<QueryPayload>,
+        PersistedListQueryData,
+      ]
     > = [];
     const itemKeys = new Set<string>();
 
@@ -2501,8 +2509,7 @@ export function setupListQueryPersistence<
         continue;
       }
 
-      rememberHydratedQuery(queryKey, cached);
-      persistedQueries.push([queryKey, persistedQuery]);
+      persistedQueries.push([queryKey, persistedQuery, cached]);
       for (const itemKey of persistedQuery.items) itemKeys.add(itemKey);
     }
     if (persistedQueries.length === 0) return availableQueryKeys;
@@ -2515,10 +2522,14 @@ export function setupListQueryPersistence<
 
     const state = activeStore.state;
     let queries = state.queries;
-    for (const [queryKey, persistedQuery] of persistedQueries) {
+    for (const [queryKey, persistedQuery, cached] of persistedQueries) {
       availableQueryKeys.add(queryKey);
+      // A query a fetch already put in the state (its deadline passed) is not
+      // counted as restored: a save would otherwise remove its stored entry
+      // while the fetch has not loaded it, e.g. when the server is unreachable
       if (state.queries[queryKey] !== undefined) continue;
 
+      rememberHydratedQuery(queryKey, cached);
       const filteredItemKeys = persistedQuery.items.filter(
         (itemKey) =>
           state.items[itemKey] !== undefined &&
@@ -2612,9 +2623,13 @@ export function setupListQueryPersistence<
       queryKeys.map((queryKey) => {
         if (storeRef?.state.queries[queryKey] !== undefined) return true;
         const result = preloadQuery(queryKey);
+        const sharedRead = pendingQueryPreloads.get(queryKey);
+        if (sharedRead === undefined) return result;
         // The shared read itself, whose deadline started with it, rather than
-        // the promise of this call
-        return pendingQueryPreloads.get(queryKey) ?? result;
+        // the promise of this call, which fails with it: the caller is told
+        // through the shared read
+        result.catch(() => {});
+        return sharedRead;
       }),
       waitForStorage,
       isOfflineAtRestoreDeadline,
@@ -2695,7 +2710,7 @@ export function setupListQueryPersistence<
             resultsByGroupKey.get(groupKey) ?? Promise.resolve(false),
         ),
       ),
-      groupKeys.map(() => false),
+      () => groupKeys.map(() => false),
       localStorageAdapter === null ? getRestoreDeadline() : null,
       isOfflineAtRestoreDeadline,
     );
