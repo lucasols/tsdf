@@ -71,6 +71,7 @@ import {
   createProtectedStorageKey,
   isOfflineNetworkModeActiveSync,
 } from '../persistentStorage/persistentStorageManager';
+import { reportMarkedStorageErrorsOnce } from '../persistentStorage/reportStorageErrorOnce';
 import type {
   ListQueryOfflineOperationsConfig,
   ListQueryPersistentStorageConfig,
@@ -1657,9 +1658,11 @@ export function createListQueryStore<
         unknown
       >({
         ...persistentStorageConfig,
-        onPersistentStorageError: resolveManagerFallback(
-          persistentStorageConfig.onPersistentStorageError,
-          storeManager.onPersistentStorageError,
+        onPersistentStorageError: reportMarkedStorageErrorsOnce(
+          resolveManagerFallback(
+            persistentStorageConfig.onPersistentStorageError,
+            storeManager.onPersistentStorageError,
+          ),
         ),
         offline: persistentStorageConfig.offline
           ? {

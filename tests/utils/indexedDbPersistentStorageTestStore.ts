@@ -932,7 +932,13 @@ function createIndexedDbPersistentStorageTestStoreInternal(
     await waitForPendingWritesOnly();
   }
 
-  async function flushWrites(): Promise<void> {
+  /**
+   * `isRead`: a read made while the app waits for it, e.g. the cache restore
+   * a fetch waits for, whose deadline timer stays pending until the read
+   * settles. Waiting for no timer to be pending would hold such a read back
+   * until the test jumps the clock past its deadline.
+   */
+  async function flushWrites(isRead = false): Promise<void> {
     callsWaitingForFlushWrites++;
     try {
       for (let attempt = 0; attempt < 5; attempt++) {
@@ -943,7 +949,7 @@ function createIndexedDbPersistentStorageTestStoreInternal(
 
         if (
           currentPendingWrites === pendingWrites &&
-          vi.getTimerCount() === 0
+          (isRead || vi.getTimerCount() === 0)
         ) {
           break;
         }
@@ -1769,15 +1775,15 @@ function createIndexedDbPersistentStorageTestStoreInternal(
     const namespace = baseOpenNamespace<TValue, TCustomMetadata>(scope);
     return {
       async get(key, getOptions) {
-        await flushWrites();
+        await flushWrites(true);
         return namespace.get(key, getOptions);
       },
       async getMany(keys, getManyOptions) {
-        await flushWrites();
+        await flushWrites(true);
         return namespace.getMany(keys, getManyOptions);
       },
       async listKeys() {
-        await flushWrites();
+        await flushWrites(true);
         return namespace.listKeys();
       },
       async commit(args) {
@@ -1785,14 +1791,14 @@ function createIndexedDbPersistentStorageTestStoreInternal(
         return namespace.commit(args);
       },
       async listMetadata(args) {
-        await flushWrites();
+        await flushWrites(true);
         return namespace.listMetadata(args);
       },
       ...(namespace.listMetadataByFilter === undefined
         ? {}
         : {
             async listMetadataByFilter(args) {
-              await flushWrites();
+              await flushWrites(true);
               return (await namespace.listMetadataByFilter?.(args)) ?? [];
             },
           }),

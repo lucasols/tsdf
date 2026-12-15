@@ -51,6 +51,7 @@ import {
   keepEntriesWithinByteBudgetDuringIdle,
   removeAsyncMaintenanceEntriesIfUnchanged,
   serializeJsonForStorage,
+  withRestoreDeadline,
 } from './persistenceUtils';
 import { getDefaultMaxBytesForScope } from './persistentStorageDefaults';
 import {
@@ -948,11 +949,14 @@ export function setupCollectionPersistence<
       const chunkKeys = isChunked
         ? itemKeys.slice(start, start + ITEM_RESTORE_CHUNK_SIZE)
         : itemKeys;
-      const cachedEntries = await namespace.loadManyWithSizes(chunkKeys, {
-        touch: 'coarse',
-      });
+      const cachedEntries = await withRestoreDeadline(
+        namespace.loadManyWithSizes(chunkKeys, { touch: 'coarse' }),
+        null,
+      );
       // Nothing of a restore that a reset interrupted is available
       if (currentGeneration !== generation || !storeRef) return new Map();
+      // Storage is too slow to answer: the items left are fetched instead
+      if (cachedEntries === null) break;
 
       for (const [index, itemKey] of chunkKeys.entries()) {
         const cachedEntry = cachedEntries[index] ?? null;

@@ -19,10 +19,15 @@ import {
   type MockInstance,
 } from 'vitest';
 import { createIndexedDbPersistentStorageForTests } from '../../src/persistentStorage/indexedDbAsyncStorageAdapter';
+import type { PersistentStorageSchema } from '../../src/persistentStorage/types';
 import { createStoreManager } from '../../src/storeManager';
 import { createOfflineNetworkMock } from '../../src/testing';
 import { createCollectionStoreTestEnv } from '../mocks/collectionStoreTestEnv';
 import { createDocumentStoreTestEnv } from '../mocks/documentStoreTestEnv';
+import {
+  createListQueryStoreTestEnv,
+  type Row,
+} from '../mocks/listQueryStoreTestEnv';
 import { normalizeError, TEST_INITIAL_TIME } from '../mocks/testEnvUtils';
 import type { UpdateValueOperations } from '../offline/offlineReplayTestShared';
 import {
@@ -53,6 +58,8 @@ type TestApp = { adapter: { resetForTests?: () => void }; dispose: () => void };
 let apps: TestApp[] = [];
 /** Connections the adapter under test opened, oldest first. */
 let adapterConnections: IDBDatabase[] = [];
+/** Databases the adapter under test asked to open, in order. */
+let adapterOpenedDatabaseNames: string[] = [];
 let isTestOwnedOpen = false;
 /** Every `indexedDB.open` call, the adapter's and the test's own. */
 let openDatabase: MockInstance<IDBFactory['open']>;
@@ -133,9 +140,11 @@ function getEntryLabel(key: IDBValidKey): string {
  * Reads what is on disk through a separate connection, the way another tab
  * or a later page load would see it.
  */
-async function readPersistedEntries(): Promise<Record<string, unknown>> {
+async function readPersistedEntries(
+  name = databaseName,
+): Promise<Record<string, unknown>> {
   isTestOwnedOpen = true;
-  const openRequest = indexedDB.open(databaseName);
+  const openRequest = indexedDB.open(name);
   isTestOwnedOpen = false;
 
   return resolveAfterAllTimers(
@@ -356,6 +365,7 @@ beforeEach(() => {
   databaseName = `tsdf-connection-recovery-${Math.random().toString(36).slice(2, 10)}`;
   apps = [];
   adapterConnections = [];
+  adapterOpenedDatabaseNames = [];
   persistentStorageErrors = [];
   heldWindowCloseBlocks = 0;
   isServerUnreachable = false;
@@ -366,6 +376,7 @@ beforeEach(() => {
   openTrackedDatabase = (name, version) => {
     const request = open(name, version);
     if (!isTestOwnedOpen) {
+      adapterOpenedDatabaseNames.push(name);
       request.addEventListener('success', () => {
         adapterConnections.push(request.result);
       });
@@ -787,7 +798,7 @@ describe('operations that stop making progress', () => {
     expect(persistentStorageErrors).toMatchInlineSnapshot(`[]`);
   });
 
-  test('a save that hangs again after the retry is reported, and later saves still work', async () => {
+  test('a save that hangs again after the retry is reported once, and storage is left alone for the rest of the page', async () => {
     const { env } = createDocumentApp('doc-hung-twice', 1);
     renderHook(() => env.apiStore.useDocument());
     await flushAllTimers();
@@ -800,16 +811,20 @@ describe('operations that stop making progress', () => {
     // The app is told, instead of the save staying pending forever with every
     // later save of the session queued behind it.
     expect(persistentStorageErrors).toMatchInlineSnapshot(
-      `- 'TimeoutError: IndexedDB operation made no progress; treating the connection as lost.'`,
+      `- 'TimeoutError: IndexedDB operation made no progress, even on a new connection: persistence is off for the rest of this page; the next page load uses a fresh database.'`,
     );
 
+    // Even if IndexedDB answers again, this page does not try it anymore: a
+    // database that stopped answering twice would likely stall every later
+    // save for another minute. The later saves fail right away, unreported.
     storage.recoverLosingPendingWork();
+    const opensBefore = openDatabase.mock.calls.length;
     editDocument(env, 3);
     await flushAllTimers();
 
-    expect(await readPersistedEntries()).toMatchInlineSnapshot(
-      `doc-hung-twice/d: { value: 3 }`,
-    );
+    expect(openDatabase.mock.calls.length).toBe(opensBefore);
+    expect(persistentStorageErrors).toHaveLength(1);
+    expect(env.apiStore.store.state.data).toMatchInlineSnapshot(`value: 3`);
   });
 
   test('a slow batch that keeps making progress is never interrupted, however long it takes', async () => {
@@ -1194,5 +1209,422 @@ describe('queued offline mutations', () => {
     expect(getPendingOfflineEntities(reloaded.env)).toMatchInlineSnapshot(
       `- { entityKey: 'document', pendingMutations: 1, syncState: 'pending' }`,
     );
+  });
+});
+
+const listQueryRowSchema = __LEGIT_CAST__<
+  PersistentStorageSchema<Row>,
+  unknown
+>(rc_object({ id: rc_number, name: rc_string }));
+
+function createCollectionApp(storeName: string, adapter = createAdapter()) {
+  const env = createCollectionStoreTestEnv(
+    { a: { id: 'a', name: 'Ada' }, b: { id: 'b', name: 'Grace' } },
+    {
+      id: storeName,
+      getSessionKey: () => sessionKey,
+      persistentStorage: {
+        adapter,
+        payloadSchema: rc_string,
+        schema: collectionItemSchema,
+        onPersistentStorageError,
+      },
+    },
+  );
+  apps.push({ adapter, dispose: () => env.apiStore.dispose() });
+  return { adapter, env };
+}
+
+function createListQueryApp(storeName: string, adapter = createAdapter()) {
+  const env = createListQueryStoreTestEnv(
+    { users: [{ id: 1, name: 'Ada' }] },
+    {
+      id: storeName,
+      getSessionKey: () => sessionKey,
+      persistentStorage: {
+        adapter,
+        itemPayloadSchema: rc_string,
+        queryPayloadSchema: rc_object({ tableId: rc_string }),
+        schema: listQueryRowSchema,
+        onPersistentStorageError,
+      },
+    },
+  );
+  apps.push({ adapter, dispose: () => env.apiStore.dispose() });
+  return { adapter, env };
+}
+
+/** Fake time a promise takes to settle, from now. */
+function measureSettleTime(promise: Promise<unknown>): { elapsedMs?: number } {
+  const startedAt = Date.now();
+  const measurement: { elapsedMs?: number } = {};
+  void promise.then(() => {
+    measurement.elapsedMs = Date.now() - startedAt;
+  });
+  return measurement;
+}
+
+/** Database names with the test's random base name shown as `db`. */
+function labelDatabaseNames(names: string[]): string[] {
+  return names.map((name) => `db${name.slice(databaseName.length)}`);
+}
+
+/** Names of the test's databases on the device, labeled as `db…`. */
+async function listDatabaseNames(): Promise<string[]> {
+  const databases = await indexedDB.databases();
+  return labelDatabaseNames(
+    databases.flatMap(({ name }) =>
+      name?.startsWith(databaseName) ? [name] : [],
+    ),
+  );
+}
+
+/**
+ * Gives up on IndexedDB that does not answer: two checks without progress on
+ * the first connection, and two more on the new one the adapter retries with.
+ */
+async function waitUntilIndexedDbIsGivenUp(): Promise<void> {
+  await advanceTime(4 * STALL_CHECK_INTERVAL_MS);
+}
+
+describe('IndexedDB that stops responding does not hold back the network', () => {
+  // The browser's IndexedDB does not answer from page load on (a stuck or
+  // damaged database, or an antivirus holding it). Without a bound, every
+  // store waited for its cache restore until IndexedDB was given up on, a
+  // minute or more, before fetching.
+
+  test('a document shows the server data a few seconds after page load, and stores mounted after IndexedDB was given up fetch right away', async () => {
+    freezeStorage();
+    const { adapter, env } = createDocumentApp('doc-frozen', 5);
+    const hook = renderHook(
+      () => env.apiStore.useDocument().data?.value ?? null,
+    );
+    const fetchSettleTime = measureSettleTime(env.apiStore.awaitFetch());
+
+    // The store first tries to show cached data, so nothing is fetched yet: a
+    // working cache answers well within that time.
+    await advanceTime(2_900);
+    expect(hook.result.current).toBe(null);
+    expect(env.serverMock.numOfStartedFetches).toBe(0);
+
+    // Three seconds after page load the restore is given up and the store
+    // fetches: the data shows after the request time.
+    await advanceTime(1_100);
+    expect(hook.result.current).toBe(5);
+    expect(fetchSettleTime).toMatchInlineSnapshot(`elapsedMs: 3810`);
+
+    // IndexedDB itself is given up on later, and the app is told once.
+    await waitUntilIndexedDbIsGivenUp();
+    expect(persistentStorageErrors).toMatchInlineSnapshot(
+      `- 'TimeoutError: IndexedDB operation made no progress, even on a new connection: persistence is off for the rest of this page; the next page load uses a fresh database.'`,
+    );
+
+    // A store mounted from now on does not wait for an IndexedDB known not to
+    // answer, and does not open it again.
+    const opensBefore = adapterOpenedDatabaseNames.length;
+    const late = createDocumentApp('doc-frozen-late', 9, adapter).env;
+    const lateHook = renderHook(
+      () => late.apiStore.useDocument().data?.value ?? null,
+    );
+    await advanceTime(1_000);
+    expect(lateHook.result.current).toBe(9);
+    expect(adapterOpenedDatabaseNames).toHaveLength(opensBefore);
+    expect(persistentStorageErrors).toHaveLength(1);
+  });
+
+  test('collection items show the server data a few seconds after page load, and stores mounted after IndexedDB was given up fetch right away', async () => {
+    freezeStorage();
+    const { adapter, env } = createCollectionApp('col-frozen');
+    const hook = renderHook(() => ({
+      item: env.apiStore.useItem('a', {
+        selector: (item) => item?.value.name ?? null,
+      }).data,
+      items: env.apiStore
+        .useMultipleItems([{ payload: 'b' }])
+        .map((item) => item.data?.value.name ?? null),
+    }));
+    const fetchSettleTime = measureSettleTime(env.apiStore.awaitFetch('a'));
+
+    await advanceTime(2_900);
+    expect(hook.result.current).toMatchInlineSnapshot(`
+      item: null
+      items: [null]
+    `);
+    expect(env.serverTable.fetchHistory).toHaveLength(0);
+
+    await advanceTime(1_100);
+    expect(hook.result.current).toMatchInlineSnapshot(`
+      item: 'Ada'
+      items: ['Grace']
+    `);
+    expect(fetchSettleTime).toMatchInlineSnapshot(`elapsedMs: 3810`);
+
+    await waitUntilIndexedDbIsGivenUp();
+    expect(persistentStorageErrors).toMatchInlineSnapshot(
+      `- 'TimeoutError: IndexedDB operation made no progress, even on a new connection: persistence is off for the rest of this page; the next page load uses a fresh database.'`,
+    );
+
+    const opensBefore = adapterOpenedDatabaseNames.length;
+    const late = createCollectionApp('col-frozen-late', adapter).env;
+    const lateHook = renderHook(
+      () =>
+        late.apiStore.useItem('b', {
+          selector: (item) => item?.value.name ?? null,
+        }).data,
+    );
+    await advanceTime(1_000);
+    expect(lateHook.result.current).toBe('Grace');
+    expect(adapterOpenedDatabaseNames).toHaveLength(opensBefore);
+    expect(persistentStorageErrors).toHaveLength(1);
+  });
+
+  test('list queries and their items show the server data a few seconds after page load, and stores mounted after IndexedDB was given up fetch right away', async () => {
+    freezeStorage();
+    const { adapter, env } = createListQueryApp('list-frozen');
+    const hook = renderHook(() => ({
+      list: env.apiStore
+        .useListQuery({ tableId: 'users' })
+        .items.map((item) => item.name),
+      item: env.apiStore.useItem('users||1').data?.name ?? null,
+    }));
+    const fetchSettleTimes = {
+      list: measureSettleTime(
+        env.apiStore.awaitListQueryFetch({ tableId: 'users' }),
+      ),
+      item: measureSettleTime(env.apiStore.awaitItemFetch('users||1')),
+    };
+
+    await advanceTime(2_900);
+    expect(hook.result.current).toMatchInlineSnapshot(`
+      item: null
+      list: []
+    `);
+    expect(env.serverTable.fetchHistory).toHaveLength(0);
+
+    await advanceTime(1_100);
+    expect(hook.result.current).toMatchInlineSnapshot(`
+      item: 'Ada'
+      list: ['Ada']
+    `);
+    expect(fetchSettleTimes).toMatchInlineSnapshot(`
+      item: { elapsedMs: 3810 }
+      list: { elapsedMs: 3810 }
+    `);
+
+    await waitUntilIndexedDbIsGivenUp();
+    expect(persistentStorageErrors).toMatchInlineSnapshot(
+      `- 'TimeoutError: IndexedDB operation made no progress, even on a new connection: persistence is off for the rest of this page; the next page load uses a fresh database.'`,
+    );
+
+    const opensBefore = adapterOpenedDatabaseNames.length;
+    const late = createListQueryApp('list-frozen-late', adapter).env;
+    const lateHook = renderHook(() =>
+      late.apiStore
+        .useListQuery({ tableId: 'users' })
+        .items.map((item) => item.name),
+    );
+    await advanceTime(1_000);
+    expect(lateHook.result.current).toMatchInlineSnapshot(`['Ada']`);
+    expect(adapterOpenedDatabaseNames).toHaveLength(opensBefore);
+    expect(persistentStorageErrors).toHaveLength(1);
+  });
+});
+
+describe('recovering from an IndexedDB that stopped responding', () => {
+  test('the next page load starts over on a fresh database and deletes the stuck one in the background', async () => {
+    // A previous visit cached a document.
+    const previousVisit = createDocumentApp('doc-recover', 1);
+    renderHook(() => previousVisit.env.apiStore.useDocument());
+    await flushAllTimers();
+    closeApps();
+
+    // This page load, the database stops answering and is given up on.
+    const storage = freezeStorage();
+    const stalledLoad = createDocumentApp('doc-recover', 2);
+    renderHook(() => stalledLoad.env.apiStore.useDocument());
+    await advanceTime(4 * STALL_CHECK_INTERVAL_MS + 3_000);
+    expect(persistentStorageErrors).toMatchInlineSnapshot(
+      `- 'TimeoutError: IndexedDB operation made no progress, even on a new connection: persistence is off for the rest of this page; the next page load uses a fresh database.'`,
+    );
+
+    // The user reloads the page. IndexedDB answers again, but the database
+    // that got stuck may be damaged, so a fresh one is used instead.
+    storage.recoverLosingPendingWork();
+    closeApps();
+    persistentStorageErrors = [];
+    adapterOpenedDatabaseNames = [];
+    const nextLoad = createDocumentApp('doc-recover', 3);
+    const hook = renderHook(
+      () => nextLoad.env.apiStore.useDocument().data?.value ?? null,
+    );
+    await flushAllTimers();
+
+    expect(hook.result.current).toBe(3);
+    expect(
+      labelDatabaseNames(adapterOpenedDatabaseNames),
+    ).toMatchInlineSnapshot(`['db-1']`);
+    expect(
+      await readPersistedEntries(`${databaseName}-1`),
+    ).toMatchInlineSnapshot(`doc-recover/d: { value: 3 }`);
+    // The stuck database was deleted in idle time, without the page waiting.
+    expect(await listDatabaseNames()).toMatchInlineSnapshot(`['db-1']`);
+    expect(persistentStorageErrors).toMatchInlineSnapshot(`[]`);
+
+    // Later page loads keep using the fresh database.
+    closeApps();
+    adapterOpenedDatabaseNames = [];
+    const laterLoad = createDocumentApp('doc-recover', 3);
+    const laterHook = renderHook(
+      () => laterLoad.env.apiStore.useDocument().data?.value ?? null,
+    );
+    // Shown from the cache, sooner than the server could answer.
+    await advanceTime(50);
+    expect(laterHook.result.current).toBe(3);
+    expect(
+      labelDatabaseNames(adapterOpenedDatabaseNames),
+    ).toMatchInlineSnapshot(`['db-1']`);
+  });
+
+  test('when a fresh database stops responding too, IndexedDB is left alone on the device for a day', async () => {
+    // Starts half a day early, so the day the test waits stays near the time
+    // the test envs expect.
+    vi.setSystemTime(TEST_INITIAL_TIME - 12 * 60 * 60 * 1000);
+
+    // First page load: the database stops answering.
+    let storage = freezeStorage();
+    const firstLoad = createDocumentApp('doc-hung-device', 1);
+    renderHook(() => firstLoad.env.apiStore.useDocument());
+    await advanceTime(4 * STALL_CHECK_INTERVAL_MS + 3_000);
+    storage.recoverLosingPendingWork();
+    closeApps();
+
+    // Second page load: the fresh database stops answering as well, so the
+    // browser's whole IndexedDB is probably hung.
+    storage = freezeStorage();
+    const secondLoad = createDocumentApp('doc-hung-device', 2);
+    renderHook(() => secondLoad.env.apiStore.useDocument());
+    await advanceTime(4 * STALL_CHECK_INTERVAL_MS + 3_000);
+    expect(persistentStorageErrors).toMatchInlineSnapshot(`
+      - 'TimeoutError: IndexedDB operation made no progress, even on a new connection: persistence is off for the rest of this page; the next page load uses a fresh database.'
+      - 'TimeoutError: IndexedDB operation made no progress, even on a new connection: a fresh database stopped responding too, so persistence is disabled on this device for 24 hours.'
+    `);
+    storage.recoverLosingPendingWork();
+    closeApps();
+    persistentStorageErrors = [];
+    adapterOpenedDatabaseNames = [];
+
+    // The next page loads run on the network alone: IndexedDB is not even
+    // opened, so nothing waits on it, and the app is not told again.
+    const disabledLoad = createDocumentApp('doc-hung-device', 3);
+    const hook = renderHook(
+      () => disabledLoad.env.apiStore.useDocument().data?.value ?? null,
+    );
+    await advanceTime(800 + 100);
+    expect(hook.result.current).toBe(3);
+    editDocument(disabledLoad.env, 4);
+    await flushAllTimers();
+    expect(adapterOpenedDatabaseNames).toMatchInlineSnapshot(`[]`);
+    expect(persistentStorageErrors).toMatchInlineSnapshot(`[]`);
+    closeApps();
+
+    // A day later IndexedDB is tried again, on yet another fresh database.
+    vi.setSystemTime(Date.now() + 24 * 60 * 60 * 1000);
+    adapterOpenedDatabaseNames = [];
+    const retryLoad = createDocumentApp('doc-hung-device', 5);
+    renderHook(() => retryLoad.env.apiStore.useDocument());
+    await flushAllTimers();
+    expect(
+      labelDatabaseNames(adapterOpenedDatabaseNames),
+    ).toMatchInlineSnapshot(`['db-2']`);
+    expect(
+      await readPersistedEntries(`${databaseName}-2`),
+    ).toMatchInlineSnapshot(`doc-hung-device/d: { value: 5 }`);
+    expect(persistentStorageErrors).toMatchInlineSnapshot(`[]`);
+  });
+
+  test('a delete of the stuck database that hangs is tried again on later page loads', async () => {
+    // A previous visit created the database.
+    const previousVisit = createDocumentApp('doc-delete-retry', 0);
+    renderHook(() => previousVisit.env.apiStore.useDocument());
+    await flushAllTimers();
+    closeApps();
+
+    const storage = freezeStorage();
+    const stalledLoad = createDocumentApp('doc-delete-retry', 1);
+    renderHook(() => stalledLoad.env.apiStore.useDocument());
+    await advanceTime(4 * STALL_CHECK_INTERVAL_MS + 3_000);
+    storage.recoverLosingPendingWork();
+    closeApps();
+
+    // Next page load: deleting the stuck database hangs like the database
+    // did. The page does not wait for it and works on the fresh database.
+    const deleteDatabase = vi
+      .spyOn(indexedDB, 'deleteDatabase')
+      .mockImplementationOnce(() => new IDBOpenDBRequest());
+    const nextLoad = createDocumentApp('doc-delete-retry', 2);
+    const hook = renderHook(
+      () => nextLoad.env.apiStore.useDocument().data?.value ?? null,
+    );
+    await flushAllTimers();
+    expect(hook.result.current).toBe(2);
+    expect(deleteDatabase).toHaveBeenCalledTimes(1);
+    expect(await listDatabaseNames()).toMatchInlineSnapshot(`['db', 'db-1']`);
+    closeApps();
+
+    // The page load after that deletes it.
+    const laterLoad = createDocumentApp('doc-delete-retry', 3);
+    renderHook(() => laterLoad.env.apiStore.useDocument());
+    await flushAllTimers();
+    expect(deleteDatabase).toHaveBeenCalledTimes(2);
+    expect(await listDatabaseNames()).toMatchInlineSnapshot(`['db-1']`);
+    closeApps();
+
+    // Once deleted, it is not tried anymore.
+    const lastLoad = createDocumentApp('doc-delete-retry', 4);
+    renderHook(() => lastLoad.env.apiStore.useDocument());
+    await flushAllTimers();
+    expect(deleteDatabase).toHaveBeenCalledTimes(2);
+    expect(persistentStorageErrors).toHaveLength(1);
+  });
+
+  test('a mutation queued after IndexedDB was given up on stays in memory and is sent when the network comes back', async () => {
+    network.setOffline();
+    const app = createOfflineDocumentApp('doc-offline-given-up', 'loaded');
+    await flushAllTimers();
+
+    // IndexedDB stops answering while a change is queued, and is given up on
+    // for the page.
+    freezeStorage();
+    void queueOfflineUpdate(app.env, 2);
+    // The queue write and its retry on a new connection are both given up.
+    await advanceTime(5 * STALL_CHECK_INTERVAL_MS);
+    expect(persistentStorageErrors).toHaveLength(1);
+
+    // A later change made offline cannot be stored on the device either: the
+    // app can warn about it, and closing the tab stays blocked, since that
+    // would lose them.
+    const result = await resolveAfterAllTimers(queueOfflineUpdate(app.env, 3));
+    expect(result.ok ? result.value : result.error).toMatchInlineSnapshot(`
+      inMemoryOnly: '✅'
+      kind: 'queued'
+    `);
+    expect(getInMemoryOnlyWork(app)).toMatchInlineSnapshot(`
+      inMemoryOnlyEntities: ['document']
+      inMemoryOnlyMutations: 2
+      windowCloseBlocked: '✅'
+    `);
+
+    // Back online, the changes are sent from memory, which clears the warning.
+    act(() => {
+      network.goOnline();
+    });
+    await flushAllTimers();
+    expect(app.env.serverMock.history).toMatchInlineSnapshot(`[1, 2, 3]`);
+    expect(getInMemoryOnlyWork(app)).toMatchInlineSnapshot(`
+      inMemoryOnlyEntities: []
+      inMemoryOnlyMutations: 0
+      windowCloseBlocked: '❌'
+    `);
+    expect(persistentStorageErrors).toHaveLength(1);
   });
 });

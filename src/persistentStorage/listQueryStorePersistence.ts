@@ -63,6 +63,7 @@ import {
   keepEntriesWithinByteBudgetDuringIdle,
   removeAsyncMaintenanceEntriesIfUnchanged,
   serializeJsonForStorage,
+  withRestoreDeadline,
 } from './persistenceUtils';
 import { getDefaultMaxBytesForScope } from './persistentStorageDefaults';
 import {
@@ -2326,11 +2327,14 @@ export function setupListQueryPersistence<
       const chunkKeys = isChunked
         ? itemKeys.slice(start, start + ITEM_RESTORE_CHUNK_SIZE)
         : itemKeys;
-      const cachedEntries = await itemNamespace.loadManyWithSizes(chunkKeys, {
-        touch: 'coarse',
-      });
+      const cachedEntries = await withRestoreDeadline(
+        itemNamespace.loadManyWithSizes(chunkKeys, { touch: 'coarse' }),
+        null,
+      );
       // Nothing of a restore that a reset interrupted is available
       if (currentGeneration !== generation || !storeRef) return new Map();
+      // Storage is too slow to answer: the items left are fetched instead
+      if (cachedEntries === null) break;
 
       for (const [index, itemKey] of chunkKeys.entries()) {
         const cachedEntry = cachedEntries[index] ?? null;
@@ -2431,9 +2435,12 @@ export function setupListQueryPersistence<
     currentGeneration: number,
   ): Promise<Set<string>> {
     const availableQueryKeys = new Set<string>();
-    const cachedQueries = await queryNamespace.loadMany(queryKeys, {
-      touch: 'coarse',
-    });
+    const cachedQueries = await withRestoreDeadline(
+      queryNamespace.loadMany(queryKeys, { touch: 'coarse' }),
+      null,
+    );
+    // Storage too slow to answer: the queries are fetched instead
+    if (cachedQueries === null) return availableQueryKeys;
     if (currentGeneration !== generation || !storeRef) {
       return availableQueryKeys;
     }
@@ -2598,11 +2605,14 @@ export function setupListQueryPersistence<
                   : [];
               });
           } else {
-            const metadataEntries =
-              await listPersistentStorageNamespaceMetadataByFilter(
-                itemNamespace,
-                { equals: groupKey, key: 'g', order: 'key' },
-              );
+            const metadataEntries = await withRestoreDeadline(
+              listPersistentStorageNamespaceMetadataByFilter(itemNamespace, {
+                equals: groupKey,
+                key: 'g',
+                order: 'key',
+              }),
+              [],
+            );
             itemKeys = metadataEntries.flatMap((entry) => {
               const payload = validatePayloadWithSchema(
                 config.itemPayloadSchema,

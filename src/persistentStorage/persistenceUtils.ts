@@ -7,6 +7,26 @@ const MAINTENANCE_SORT_CHUNK_SIZE = 100;
 const MAINTENANCE_LOOP_CHUNK_SIZE = 25;
 
 /**
+ * Longest a read of cached data that a fetch waits for may take: the cache
+ * only spares a loading state, it must never hold back the network (e.g.
+ * IndexedDB that stopped responding is only given up on after a minute).
+ */
+const RESTORE_READ_DEADLINE_MS = 3_000;
+
+/**
+ * Resolves with `miss` when the read of cached data the store restores from
+ * does not settle in time, so the fetch waiting for the restore starts. What
+ * the read returns later is dropped: the store may already hold newer data.
+ */
+export function withRestoreDeadline<T>(read: Promise<T>, miss: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<T>((resolve) => {
+    timer = setTimeout(() => resolve(miss), RESTORE_READ_DEADLINE_MS);
+  });
+  return Promise.race([read, deadline]).finally(() => clearTimeout(timer));
+}
+
+/**
  * Creates a key set that auto-clears entries after a microtask.
  * Used to deduplicate sync storage reads within the same event loop tick.
  */

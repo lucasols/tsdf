@@ -223,7 +223,8 @@ describe('indexeddb async storage efficiency: maintenance', () => {
       "
       time    |
       12s     | 📖 #1 ❌ tsdf._am.g (async global maintenance)
-      12.007s | 📖 #2 ❌ tsdf.sess1._o_.s (entry data)
+      .       | 📖 #2 ❌ tsdf-indexeddb-recovery:startup-cleanup-db
+      12.007s | 📖 #3 ❌ tsdf.sess1._o_.s (entry data)
       12.012s | ✍️ #1 ❌->✅ tsdf._am.g (async global maintenance) | ❌ -> 0.14 kb
       "
     `);

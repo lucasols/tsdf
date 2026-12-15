@@ -180,6 +180,17 @@ Browsers can take an IndexedDB connection away from a page that keeps running: t
 
 If the second attempt also fails, the error is reported through `onPersistentStorageError`. Recovery depends on the browser accepting a new connection; some Safari versions refuse one until the page is reloaded, in which case each failing operation is reported instead of staying pending.
 
+#### When IndexedDB stops responding
+
+The cache never holds back the network. A store that waits for a cache restore before fetching (a hook's first mount, `awaitFetch`, `awaitListQueryFetch`, `awaitItemFetch`, the preload APIs) waits at most 3 seconds for it, then fetches as if nothing was cached. A restore that answers later is dropped, so it never replaces fetched data.
+
+When an operation stops answering on a new connection too, IndexedDB is given up on for the rest of the page: every later operation of the page fails right away instead of stalling again, so reads are cache misses and writes are not stored, as when a write fails (see below). The app is told once through `onPersistentStorageError`, with a `TimeoutError` whose message says what happens next. The device also remembers it in `localStorage` (`tsdf-indexeddb-recovery:<databaseName>`), since the database itself may be stuck or damaged:
+
+- The next page load opens a fresh database (`<databaseName>-1`, then `-2`, and so on) and deletes the one given up on in idle time. A delete is never waited for, since it can hang like the database did; one that does not succeed is tried again on a later page load. Tabs still open on the old database move to the fresh one when they next open a connection.
+- If a fresh database stops answering too, within a week of the previous stall, the browser's whole IndexedDB is probably hung: IndexedDB persistence is disabled on the device for 24 hours, then tried again on another fresh database. While it is disabled, stores run on the network alone, IndexedDB is not opened, and the app is not told again.
+
+Cached data and offline work stored in a database that is given up on are not recovered: the queued mutations of the page stay in memory and are flagged as not stored on the device (see [Offline - Changes not stored on the device](./offline.md#changes-not-stored-on-the-device)). This includes a tab that was still working on the old database when the device moved on: its queued mutations that only exist in that database are lost once the database is deleted.
+
 #### When a write fails
 
 A persistence write that still fails after the recovery above is reported through `onPersistentStorageError` and dropped. In-memory store state is not affected and the app keeps working; the entry keeps its previous persisted value (or stays absent) until the store saves it again. See [Offline - Changes not stored on the device](./offline.md#changes-not-stored-on-the-device) for what this means for queued mutations.

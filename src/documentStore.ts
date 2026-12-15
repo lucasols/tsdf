@@ -69,6 +69,7 @@ import type {
 } from './persistentStorage/offlineUploadTypes';
 import { getPersistenceSessionKeyGetter } from './persistentStorage/persistenceUtils';
 import { createProtectedStorageKey } from './persistentStorage/persistentStorageManager';
+import { reportMarkedStorageErrorsOnce } from './persistentStorage/reportStorageErrorOnce';
 import type {
   DocumentPersistentStorageConfig,
   ResolvedDocumentPersistentStorageConfig,
@@ -781,9 +782,11 @@ export function createDocumentStore<
         unknown
       >({
         ...persistentStorageConfig,
-        onPersistentStorageError: resolveManagerFallback(
-          persistentStorageConfig.onPersistentStorageError,
-          storeManager.onPersistentStorageError,
+        onPersistentStorageError: reportMarkedStorageErrorsOnce(
+          resolveManagerFallback(
+            persistentStorageConfig.onPersistentStorageError,
+            storeManager.onPersistentStorageError,
+          ),
         ),
         offline: persistentStorageConfig.offline
           ? {
