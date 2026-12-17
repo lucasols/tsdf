@@ -545,7 +545,9 @@ export type CreateStoreManagerOptions<
    * - Its offline-enabled mutations run online and its offline queue and
    *   pending resolutions are not restored nor replayed (they stay in
    *   storage), unlike with the store-level `enabled`, which leaves the
-   *   offline queue working.
+   *   offline queue working. A mutation whose `dependsOnUploads` declares
+   *   uploads fails with an error, and its deletes don't cancel other
+   *   stores' queued work (`cancelledWith`).
    * - `removedStores` entries it returns `false` for are not cleaned until a
    *   page load where it returns `true`.
    *

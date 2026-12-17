@@ -461,10 +461,12 @@ device keeps nothing of it:
   that otherwise run whatever the session key (expired data of past sessions,
   `localStorage` left by an earlier adapter).
 - Its offline work is turned off too: offline-enabled mutations run as plain
-  online mutations (the uploads they declare in `dependsOnUploads` are still
-  sent first), and edits queued while the store was allowed are neither
+  online mutations, and edits queued while the store was allowed are neither
   restored nor sent. They stay in storage and are sent on a later page load
-  that allows the store again.
+  that allows the store again. Without offline work of its own, the store
+  can't send staged uploads: a mutation whose `dependsOnUploads` declares any
+  fails with an error instead of running without them, and its successful
+  deletes don't cancel the queued work of other stores (`cancelledWith`).
 - A `removedStores` entry it returns `false` for is not cleaned, and is cleaned
   on a later page load that allows it.
 

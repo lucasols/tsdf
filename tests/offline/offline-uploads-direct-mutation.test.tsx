@@ -294,11 +294,11 @@ test('a mutation that runs online gets the declared uploads already uploaded and
   unmount();
 });
 
-test('a store whose persistence the store manager turns off still gets the declared uploads already uploaded', async () => {
-  const mockBrowserOpfs = createMockBrowserOpfs();
-  // The store's own offline work is off, but the session's uploads are not:
-  // the app can still stage files for the mutations the store runs online
-  const { env, requests, unmount, ...actions } = createDirectUploadTestEnv({
+test('a store whose persistence the store manager turns off fails a mutation that depends on uploads instead of running it without them', async () => {
+  createMockBrowserOpfs();
+  // The store's own offline work is off, so it can't send the uploads its
+  // mutations depend on
+  const { requests, unmount, ...actions } = createDirectUploadTestEnv({
     sessionKey: 'direct-upload-store-turned-off',
     persistentStorageEnabled: () => false,
   });
@@ -307,19 +307,18 @@ test('a store whose persistence the store manager turns off still gets the decla
   await actions.stageUpload();
   const result = await actions.saveAttachment();
 
-  // The file is uploaded first and the request gets its server ref, instead
-  // of running without the attachment
-  expect(result.unwrap()).toMatchInlineSnapshot(`
-    data: { value: 3 }
-    kind: 'online'
-  `);
-  expect(requests).toMatchInlineSnapshot(
-    `['upload asset-1 -> server:asset-1', 'direct request with "server:asset-1"']`,
+  // The mutation fails loudly: no request is sent without the attachment
+  expect(
+    !result.ok && result.error instanceof Error ? result.error.message : null,
+  ).toMatchInlineSnapshot(
+    `"[tsdf] Store "direct-upload-doc" can't run "updateWithAttachment": the store manager's persistentStorageEnabled turns the store off, and its mutations don't support dependsOnUploads."`,
   );
+  expect(requests).toMatchInlineSnapshot(`[]`);
 
-  // The request consumed the upload, so the staged file is deleted
-  expect(actions.getUploads()).toMatchInlineSnapshot(`[]`);
-  expect(getOpfsDirTree(mockBrowserOpfs)).toMatchInlineSnapshot(`"empty"`);
+  // The staged file is kept for the app to retry or discard
+  expect(
+    actions.getUploads().map(({ id, state }) => ({ id, state })),
+  ).toMatchInlineSnapshot(`- { id: 'asset-1', state: 'pending' }`);
 
   unmount();
 });
