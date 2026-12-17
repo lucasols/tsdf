@@ -42,6 +42,7 @@ const storeManager = createStoreManager({
   revalidateOnWindowFocus: true, // optional default for attached stores
   onMutationError: (err) => log(err), // optional global mutation fallback
   onPersistentStorageError: (err) => log(err), // optional global persistence fallback
+  persistentStorageEnabled: ({ id, adapter }) => true, // optional; per-store persistence switch, e.g. an allowlist on public pages
   debugLogger: false, // true/function: verbose dev-only tab sync + persistence logs
   logger: true, // optional; true/function/false for low-volume production-safe logs
   offlineSession: undefined, // optional; required for offline queueing
@@ -179,7 +180,7 @@ persistentStorage: {
   adapter: 'local-sync',     // or async adapters from 'tsdf/opfs-storage' / 'tsdf/indexed-db-storage'
   schema: stateSchema,        // PersistentStorageSchema or ConvertedPersistentStorageDataSchema
   version: 1,                 // bump to invalidate older entries
-  enabled: () => !isPublicSession, // optional runtime switch: false skips all reads/writes of this store
+  enabled: () => !isPublicSession, // optional runtime switch: false skips all reads/writes of this store (manager-wide: `persistentStorageEnabled`, docs/persistent-storage.md#disabling-persistence-at-runtime)
   // Collection / ListQuery: payloadSchema, itemPayloadSchema, queryPayloadSchema, maxBytes/maxItemBytes/maxQueryBytes, maxQuerySize, pinnedItems, pinnedQueries, ignoreItems
   // optional: offline: { operations: { ... } }
   onPersistentStorageError: (err) => log(err), // overrides the manager fallback; use null to disable it

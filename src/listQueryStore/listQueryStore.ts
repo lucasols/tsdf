@@ -66,7 +66,10 @@ import type {
   OfflineMutationUploadsInput,
 } from '../persistentStorage/offlineUploadTypes';
 import type { ParsedPersistedListQueryData } from '../persistentStorage/parsePersistedData';
-import { getPersistenceSessionKeyGetter } from '../persistentStorage/persistenceUtils';
+import {
+  getPersistenceSessionKeyGetter,
+  getStoreManagerPersistenceGate,
+} from '../persistentStorage/persistenceUtils';
 import {
   createProtectedStorageKey,
   isOfflineNetworkModeActiveSync,
@@ -1622,6 +1625,19 @@ export function createListQueryStore<
           testOptions.onSessionKeyChanged,
         )
       : storeManager.getSessionKey;
+  const isAllowedByStoreManager =
+    persistentStorageConfig &&
+    getStoreManagerPersistenceGate(
+      storeManager.persistentStorageEnabled,
+      id,
+      persistentStorageConfig.adapter,
+    );
+  // The store manager's switch also covers the offline queue, which the
+  // store-level `enabled` leaves alone
+  const getOfflineSessionKey = getPersistenceSessionKeyGetter(
+    getSessionKeyForRuntime,
+    isAllowedByStoreManager,
+  );
   const errorNormalizer = storeManager.errorNormalizer;
   const resolvedOfflineSessionForPersistentStorage =
     persistentStorageConfig?.offline === undefined
@@ -1673,9 +1689,10 @@ export function createListQueryStore<
         debugLogger: storeManager.debugLogger,
         logger: storeManager.logger,
         getSessionKey: getPersistenceSessionKeyGetter(
-          getSessionKeyForRuntime,
+          getOfflineSessionKey,
           persistentStorageConfig.enabled,
         ),
+        isAllowedByStoreManager,
         storeName: id,
       })
     : null;
@@ -2472,7 +2489,7 @@ export function createListQueryStore<
     >(
       id,
       'listQuery',
-      getSessionKeyForRuntime,
+      getOfflineSessionKey,
       resolvedPersistentStorageConfig.onPersistentStorageError,
       import.meta.env.DEV ? storeManager.debugLogger : undefined,
       resolvedPersistentStorageConfig.adapter,
@@ -2494,7 +2511,7 @@ export function createListQueryStore<
             };
           }),
         getProtectedCacheKeys: (entityRefs) => {
-          const sessionKey = getSessionKeyForRuntime();
+          const sessionKey = getOfflineSessionKey();
           if (sessionKey === false) return [];
           return entityRefs.map((ref) =>
             createProtectedStorageKey(

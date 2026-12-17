@@ -432,6 +432,47 @@ fetched while it was disabled. Switch it at session boundaries, together with
 a store `reset()` when the data in memory must not be saved under the new
 session.
 
+### Deciding for every store in the store manager
+
+`enabled` must be added to each store, and a store added later persists unless
+someone remembers to add it. The store manager's `persistentStorageEnabled`
+decides for every store in one place, from its `id` and `adapter`, so a session
+can persist only an allowlist of stores:
+
+```ts
+// public share pages persist only a few small stores, in localStorage
+const publicPersistedStores = new Set(['user', 'org-data']);
+
+const storeManager = createStoreManager({
+  // ...
+  persistentStorageEnabled: ({ id, adapter }) =>
+    !auth.isPublicSession ||
+    (publicPersistedStores.has(id) && adapter === 'local-sync'),
+});
+```
+
+It is called like `enabled`, every time a store would read or write storage,
+and both must allow persistence. A store it turns off works like one whose
+`enabled` returns `false` (see above), with these differences, so that the
+device keeps nothing of it:
+
+- The store doesn't open its adapter's storage at all: an IndexedDB or OPFS
+  store doesn't open or create its database, not even for the startup cleanups
+  that otherwise run whatever the session key (expired data of past sessions,
+  `localStorage` left by an earlier adapter).
+- Its offline work is turned off too: offline-enabled mutations run as plain
+  online mutations, and edits queued while the store was allowed are neither
+  restored nor sent. They stay in storage and are sent on a later page load
+  that allows the store again.
+- A `removedStores` entry it returns `false` for is not cleaned, and is cleaned
+  on a later page load that allows it.
+
+The offline session itself is shared by every store and follows
+`getSessionKey`, not this option: with `offlineSession.uploads`, it can read the
+session's staged uploads from the uploads adapter (e.g.
+`opfsOfflineUploadAdapter`). Leave `uploads` out of the session's config when
+such sessions must not use that storage either.
+
 ## Clearing stored data
 
 - `clearSessionStorage(sessionKey, adapter)`:

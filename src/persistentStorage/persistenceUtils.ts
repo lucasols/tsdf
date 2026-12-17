@@ -1,7 +1,11 @@
 import { filterAndMap } from '@ls-stack/utils/arrayUtils';
 import type { ValidPayload } from '../utils/storeShared';
 import type { IdleCleanupContext } from './scheduleIdleCleanup';
-import type { AsyncStorageNamespaceCommitConditionalRemove } from './types';
+import type {
+  AsyncStorageNamespaceCommitConditionalRemove,
+  PersistentStorageStoreInfo,
+  StorageAdapter,
+} from './types';
 
 const MAINTENANCE_SORT_CHUNK_SIZE = 100;
 const MAINTENANCE_LOOP_CHUNK_SIZE = 25;
@@ -165,7 +169,8 @@ export function createTimedKeySet(): {
 
 /**
  * Session key used by a store's persistence: `false`, like a session that is
- * not ready, while the store's `persistentStorage.enabled` returns `false`.
+ * not ready, while `enabled` (the store's `persistentStorage.enabled` or the
+ * store manager's `persistentStorageEnabled`) returns `false`.
  */
 export function getPersistenceSessionKeyGetter(
   getSessionKey: () => string | false,
@@ -174,6 +179,23 @@ export function getPersistenceSessionKeyGetter(
   if (!enabled) return getSessionKey;
 
   return () => (enabled() ? getSessionKey() : false);
+}
+
+/**
+ * The store manager's `persistentStorageEnabled` bound to one store, or
+ * `undefined` when the manager doesn't set it.
+ */
+export function getStoreManagerPersistenceGate(
+  persistentStorageEnabled:
+    | ((store: PersistentStorageStoreInfo) => boolean)
+    | undefined,
+  id: string,
+  adapter: StorageAdapter,
+): (() => boolean) | undefined {
+  if (!persistentStorageEnabled) return undefined;
+
+  const store: PersistentStorageStoreInfo = { id, adapter };
+  return () => persistentStorageEnabled(store);
 }
 
 export function createShouldIgnoreItemPredicate<

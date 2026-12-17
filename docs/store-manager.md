@@ -36,23 +36,24 @@ const storeManager = createStoreManager({
 
 Options:
 
-| Option                        | Required | Description                                                                                                                                                        |
-| ----------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `getSessionKey`               | Yes      | Returns the active tenant/account key. Return `false` while no session is ready.                                                                                   |
-| `getAppVersion`               | No       | Returns a stable build/release version that namespaces browser-tab sync so different deployments cannot exchange fetch activity or snapshots.                      |
-| `errorNormalizer`             | Yes      | Converts thrown `Error` values into TSDF's shared `StoreError` shape.                                                                                              |
-| `lowPriorityThrottleMs`       | No       | Default minimum interval between low-priority fetches for attached stores. Defaults to 40 minutes (`2_400_000ms`).                                                 |
-| `baseCoalescingWindowMs`      | No       | Default window to group fetch requests for attached stores. Defaults to `16ms`.                                                                                    |
-| `backgroundCoalescingDelayMs` | No       | Extra browser-tab coalescing delay applied only while a tab is in the background. Defaults to `3000ms`.                                                            |
-| `dynamicRealtimeThrottleMs`   | No       | Default adaptive throttle for real-time updates in attached stores. Defaults to `100ms` focused and `1000ms` in the background. Store options override it.         |
-| `blockWindowClose`            | No       | Shared window-close blocker for mutations in attached stores. Defaults to `null`.                                                                                  |
-| `revalidateOnWindowFocus`     | No       | Default focus revalidation policy for attached stores. Store options override it.                                                                                  |
-| `onMutationError`             | No       | Global fallback for mutation failures when a store does not provide its own handler.                                                                               |
-| `onPersistentStorageError`    | No       | Global fallback for persistent storage failures when a store does not provide its own handler.                                                                     |
-| `debugLogger`                 | No       | Enables verbose development-only browser-tab sync, focus revalidation, and persistent-storage debug logs. Pass `true` or a logger function.                        |
-| `logger`                      | No       | Enables low-volume production-safe logs such as persistent-storage quota cleanup. Defaults to console logging; pass `false` to disable or a function to customize. |
-| `offlineSession`              | No       | Shared offline config used by stores with `persistentStorage.offline`.                                                                                             |
-| `removedStores`               | No       | Stores deleted from the app whose persisted data TSDF removes once, in every session. See [Deleting a store](./persistent-storage.md#deleting-a-store).            |
+| Option                        | Required | Description                                                                                                                                                                                                 |
+| ----------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `getSessionKey`               | Yes      | Returns the active tenant/account key. Return `false` while no session is ready.                                                                                                                            |
+| `getAppVersion`               | No       | Returns a stable build/release version that namespaces browser-tab sync so different deployments cannot exchange fetch activity or snapshots.                                                               |
+| `errorNormalizer`             | Yes      | Converts thrown `Error` values into TSDF's shared `StoreError` shape.                                                                                                                                       |
+| `lowPriorityThrottleMs`       | No       | Default minimum interval between low-priority fetches for attached stores. Defaults to 40 minutes (`2_400_000ms`).                                                                                          |
+| `baseCoalescingWindowMs`      | No       | Default window to group fetch requests for attached stores. Defaults to `16ms`.                                                                                                                             |
+| `backgroundCoalescingDelayMs` | No       | Extra browser-tab coalescing delay applied only while a tab is in the background. Defaults to `3000ms`.                                                                                                     |
+| `dynamicRealtimeThrottleMs`   | No       | Default adaptive throttle for real-time updates in attached stores. Defaults to `100ms` focused and `1000ms` in the background. Store options override it.                                                  |
+| `blockWindowClose`            | No       | Shared window-close blocker for mutations in attached stores. Defaults to `null`.                                                                                                                           |
+| `revalidateOnWindowFocus`     | No       | Default focus revalidation policy for attached stores. Store options override it.                                                                                                                           |
+| `onMutationError`             | No       | Global fallback for mutation failures when a store does not provide its own handler.                                                                                                                        |
+| `onPersistentStorageError`    | No       | Global fallback for persistent storage failures when a store does not provide its own handler.                                                                                                              |
+| `persistentStorageEnabled`    | No       | `({ id, adapter }) => boolean`: decides per store whether its persistent storage is used. Defaults to every store. See [Turning persistence off for some stores](#turning-persistence-off-for-some-stores). |
+| `debugLogger`                 | No       | Enables verbose development-only browser-tab sync, focus revalidation, and persistent-storage debug logs. Pass `true` or a logger function.                                                                 |
+| `logger`                      | No       | Enables low-volume production-safe logs such as persistent-storage quota cleanup. Defaults to console logging; pass `false` to disable or a function to customize.                                          |
+| `offlineSession`              | No       | Shared offline config used by stores with `persistentStorage.offline`.                                                                                                                                      |
+| `removedStores`               | No       | Stores deleted from the app whose persisted data TSDF removes once, in every session. See [Deleting a store](./persistent-storage.md#deleting-a-store).                                                     |
 
 The session key is used by browser-tab sync, persistent storage, and offline state. Stores with the same `id` but different session keys are isolated.
 
@@ -61,6 +62,25 @@ For apps that can have tabs from different deployments open at the same time, pr
 Stores inherit the manager's `lowPriorityThrottleMs`, `baseCoalescingWindowMs`, and `dynamicRealtimeThrottleMs` unless they provide their own store-level overrides. `backgroundCoalescingDelayMs` and `blockWindowClose` are manager-only so browser-tab background coordination and window-close mutation protection stay consistent across attached stores. The built-in `dynamicRealtimeThrottleMs` default returns `100ms` while focused and `1000ms` while the window is in the background.
 
 Store-level options can explicitly disable inherited defaults when the option supports disabling: use `revalidateOnWindowFocus: false`, `onMutationError: null`, or `persistentStorage.onPersistentStorageError: null`.
+
+### Turning persistence off for some stores
+
+`persistentStorageEnabled` decides, from each store's `id` and `adapter`, whether the store uses its persistent storage. Use it when a session must persist only a few stores, so any store not on the list, including stores added later, stays memory-only:
+
+```ts
+// public share pages persist only a few small stores, in localStorage
+const publicPersistedStores = new Set(['user', 'org-data']);
+
+const storeManager = createStoreManager({
+  getSessionKey,
+  errorNormalizer,
+  persistentStorageEnabled: ({ id, adapter }) =>
+    !isPublicSession ||
+    (publicPersistedStores.has(id) && adapter === 'local-sync'),
+});
+```
+
+It combines with each store's own `persistentStorage.enabled`: both must allow it. A store it turns off doesn't open its adapter's storage at all, and its offline-enabled mutations run online. See [Disabling persistence at runtime](./persistent-storage.md#disabling-persistence-at-runtime) for everything it covers.
 
 ## Debug Logging
 

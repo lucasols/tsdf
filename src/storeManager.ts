@@ -49,7 +49,10 @@ import {
   type RemovedStore,
 } from './persistentStorage/removedStoresCleanup';
 import { reportMarkedStorageErrorsOnce } from './persistentStorage/reportStorageErrorOnce';
-import type { PersistentStorageErrorHandler } from './persistentStorage/types';
+import type {
+  PersistentStorageErrorHandler,
+  PersistentStorageStoreInfo,
+} from './persistentStorage/types';
 import type { BrowserTabsPriorityTimings } from './utils/browserTabsPriority';
 import {
   createBrowserTabsPresencePriority,
@@ -328,6 +331,10 @@ export type StoreManager<TUploadRef extends ValidPayload = ValidPayload> = {
   errorNormalizer: (exception: Error) => StoreError;
   /** Global fallback for persistent storage failures in attached stores. */
   onPersistentStorageError: PersistentStorageErrorHandler | undefined;
+  /** Decides per store whether its persistent storage is used, see `CreateStoreManagerOptions.persistentStorageEnabled`. */
+  persistentStorageEnabled:
+    | ((store: PersistentStorageStoreInfo) => boolean)
+    | undefined;
   /** Global fallback for mutation failures in attached stores. */
   onMutationError: StoreManagerMutationErrorHandler | undefined;
   /** Shared defaults used by attached stores unless a store-level override exists. */
@@ -523,6 +530,42 @@ export type CreateStoreManagerOptions<
   blockWindowClose?: BlockWindowCloseHandler | null;
   /** Global fallback for persistent storage failures when a store does not provide its own handler. */
   onPersistentStorageError?: PersistentStorageErrorHandler;
+  /**
+   * Decides, for each attached store with `persistentStorage`, whether it
+   * uses its persistent storage. Defaults to every store.
+   *
+   * Read every time a store would read or write storage, like the store's own
+   * `persistentStorage.enabled`, and both must allow it. While it returns
+   * `false`, the store works as if its session key were not ready:
+   *
+   * - Nothing is restored and nothing is saved. Data saved before stays in
+   *   storage.
+   * - The store doesn't open its adapter's storage at all, so an
+   *   IndexedDB or OPFS store doesn't create or open its database.
+   * - Its offline-enabled mutations run online and its offline queue and
+   *   pending resolutions are not restored nor replayed (they stay in
+   *   storage), unlike with the store-level `enabled`, which leaves the
+   *   offline queue working.
+   * - `removedStores` entries it returns `false` for are not cleaned until a
+   *   page load where it returns `true`.
+   *
+   * Only the store is affected: browser tabs sync and the offline session
+   * keep following `getSessionKey`.
+   *
+   * @example
+   * ```ts
+   * // public pages persist only a few small stores, in localStorage
+   * const publicPersistedStores = new Set(['user', 'org-data']);
+   *
+   * createStoreManager({
+   *   // ...
+   *   persistentStorageEnabled: ({ id, adapter }) =>
+   *     !isPublicSession ||
+   *     (publicPersistedStores.has(id) && adapter === 'local-sync'),
+   * });
+   * ```
+   */
+  persistentStorageEnabled?: (store: PersistentStorageStoreInfo) => boolean;
   /** Global fallback for mutation failures when a store does not provide its own handler. */
   onMutationError?: StoreManagerMutationErrorHandler;
   /** Default focus revalidation policy for attached stores. Store-level values override it. */
@@ -719,6 +762,7 @@ export function createStoreManager<
     getSessionKey: options.getSessionKey,
     errorNormalizer: options.errorNormalizer,
     onPersistentStorageError: options.onPersistentStorageError,
+    persistentStorageEnabled: options.persistentStorageEnabled,
     onMutationError: options.onMutationError,
     storeDefaults: Object.freeze({
       lowPriorityThrottleMs:
@@ -761,6 +805,7 @@ export function createStoreManager<
   scheduleRemovedStoresCleanup(
     removedStores,
     reportMarkedStorageErrorsOnce(options.onPersistentStorageError),
+    options.persistentStorageEnabled,
   );
 
   return storeManager;

@@ -1142,6 +1142,8 @@ export function createOfflineStoreController<
 
     // Stores pass the `getSessionKey` of the store manager that owns
     // `offlineSession`, so it is read once instead of comparing both reads.
+    // It returns `false` while the manager's `persistentStorageEnabled`
+    // turns the store off: the store then has no offline work of its own.
     const targetSessionKey = getSessionKey();
 
     if (targetSessionKey === false) {
@@ -6778,7 +6780,7 @@ export function createOfflineStoreController<
     hydrateIfNeeded,
     waitForHydrationBeforeFetch,
     isHydrated: () => {
-      const sessionKey = offlineSession.getSessionKey();
+      const sessionKey = getSessionKey();
       return sessionKey === false || hydratedSessionKey === sessionKey;
     },
     canQueueMutation,

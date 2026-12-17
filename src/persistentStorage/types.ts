@@ -292,38 +292,6 @@ export type AsyncStorageNamespaceHandle<
   clear(): Promise<void>;
 };
 
-/** Managed async adapter consumed by TSDF persistence internals. */
-export type AsyncStorageAdapter = {
-  /** Adapter mode marker used by persistence internals to pick async behavior. */
-  kind: 'async';
-  /** Mutable debug logger used by concrete adapters to emit operation timings. */
-  debugLogger?: TSDFDebugLogger;
-  /** Mutable logger used for low-volume production signals. */
-  logger?: TSDFDebugLogger;
-  /** Open a logical namespace with managed batching and touch guarantees. */
-  openNamespace<
-    TValue,
-    TCustomMetadata extends Record<string, unknown> = Record<string, unknown>,
-  >(
-    scope: AsyncStorageNamespaceScope,
-  ): AsyncStorageNamespaceHandle<TValue, TCustomMetadata>;
-  /** Reconstruct offline-protected entry refs for a session from persisted metadata. */
-  readProtectedStorageKeys(sessionKey: string): Promise<Set<string>>;
-  /** Eagerly sync offline protection changes into persisted metadata for already-cached entries. */
-  syncSessionProtectedKeys(
-    sessionKey: string,
-    protectedKeys: Iterable<string>,
-    previousProtectedKeys?: Iterable<string>,
-  ): Promise<void>;
-  /** Remove all namespaces for a session key. */
-  clearSession(sessionKey: string): Promise<void>;
-  /** Test-only reset hook used by TSDF internals. */
-  resetForTests?(): void;
-};
-
-/** Injected persistent storage adapter. */
-export type StorageAdapter = 'local-sync' | AsyncStorageAdapter;
-
 // --- Schema Types ---
 
 /** Standard Schema v1 (zod, valibot, arktype, etc.). */
@@ -380,6 +348,49 @@ export type PersistentStoragePreloadResult<
 
 export type PersistentStorageErrorHandler = (error: unknown) => void;
 
+/** Managed async adapter consumed by TSDF persistence internals. */
+export type AsyncStorageAdapter = {
+  /** Adapter mode marker used by persistence internals to pick async behavior. */
+  kind: 'async';
+  /** Mutable debug logger used by concrete adapters to emit operation timings. */
+  debugLogger?: TSDFDebugLogger;
+  /** Mutable logger used for low-volume production signals. */
+  logger?: TSDFDebugLogger;
+  /** Open a logical namespace with managed batching and touch guarantees. */
+  openNamespace<
+    TValue,
+    TCustomMetadata extends Record<string, unknown> = Record<string, unknown>,
+  >(
+    scope: AsyncStorageNamespaceScope,
+  ): AsyncStorageNamespaceHandle<TValue, TCustomMetadata>;
+  /** Reconstruct offline-protected entry refs for a session from persisted metadata. */
+  readProtectedStorageKeys(sessionKey: string): Promise<Set<string>>;
+  /** Eagerly sync offline protection changes into persisted metadata for already-cached entries. */
+  syncSessionProtectedKeys(
+    sessionKey: string,
+    protectedKeys: Iterable<string>,
+    previousProtectedKeys?: Iterable<string>,
+  ): Promise<void>;
+  /** Remove all namespaces for a session key. */
+  clearSession(sessionKey: string): Promise<void>;
+  /** Test-only reset hook used by TSDF internals. */
+  resetForTests?(): void;
+};
+
+/** Injected persistent storage adapter. */
+export type StorageAdapter = 'local-sync' | AsyncStorageAdapter;
+
+/**
+ * A store with persistent storage, as the store manager's
+ * `persistentStorageEnabled` receives it.
+ */
+export type PersistentStorageStoreInfo = {
+  /** The store's id, which also names its persisted data. */
+  readonly id: string;
+  /** The adapter the store persists its data with. */
+  readonly adapter: StorageAdapter;
+};
+
 /** Base config shared by all store types. */
 export type PersistentStorageBaseConfig<TFinal, TStorage = unknown> = {
   /** Unique storage namespace used internally for this store's persisted entries. Must not contain `.`. */
@@ -417,6 +428,9 @@ type StorePersistentStorageBaseConfig<TFinal, TStorage = unknown> = Omit<
    * like while the session key is not ready. Data saved before stays in
    * storage, and the offline queue is not affected. Defaults to always
    * enabled.
+   *
+   * To decide for every store of an app in one place, use the store
+   * manager's `persistentStorageEnabled`: both must allow persistence.
    */
   enabled?: () => boolean;
 };
@@ -493,6 +507,12 @@ type ResolvedStorePersistentStorageBaseConfig<
   storeName: string;
   /** Internal resolved session scoping reused from the parent store. */
   getSessionKey: () => string | false;
+  /**
+   * The store manager's `persistentStorageEnabled` for this store, when the
+   * manager sets it. `getSessionKey` already applies it; handles also read it
+   * at creation to leave the adapter's startup sweep alone.
+   */
+  isAllowedByStoreManager?: () => boolean;
   /** Store-specific handler or manager fallback. `undefined` means errors are ignored. */
   onPersistentStorageError?: PersistentStorageErrorHandler;
   /** Manager-owned debug logger for persistence internals. */

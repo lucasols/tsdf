@@ -100,11 +100,6 @@ const scheduledAsyncMaintenance = new Map<
   }
 >();
 
-type PersistentStorageRuntimeConfig = Omit<
-  PersistentStorageBaseConfig<never>,
-  'schema'
-> & { debugLogger?: TSDFDebugLogger; logger?: TSDFDebugLogger };
-
 export type PersistentStorageDebugContext = {
   adapterKind: 'async' | 'local-sync';
   debugLogger?: TSDFDebugLogger;
@@ -216,7 +211,28 @@ export function assertValidPersistentStoreName(storeName: string): void {
   );
 }
 
-function scheduleAdapterExpirationScan(adapter: StorageAdapter): void {
+type PersistentStorageRuntimeConfig = Omit<
+  PersistentStorageBaseConfig<never>,
+  'schema'
+> & {
+  debugLogger?: TSDFDebugLogger;
+  logger?: TSDFDebugLogger;
+  /**
+   * The store manager's `persistentStorageEnabled` for the handle's store.
+   * While it returns `false`, `getSessionKey` returns `false` too.
+   */
+  isAllowedByStoreManager?: () => boolean;
+};
+
+function scheduleAdapterExpirationScan(
+  config: PersistentStorageRuntimeConfig,
+): void {
+  // A store the store manager turns off must not open its storage at all
+  // (e.g. IndexedDB on a device that only allows `localStorage`): the sweep
+  // runs once a store allowed to use the adapter opens a namespace.
+  if (config.isAllowedByStoreManager?.() === false) return;
+
+  const { adapter } = config;
   if (adapter === 'local-sync') {
     if (localStorageExpirationScanScheduled) return;
     localStorageExpirationScanScheduled = true;
@@ -658,7 +674,7 @@ export function createPersistentStorageHandle<T>(
     onPersistentStorageError,
   );
 
-  scheduleAdapterExpirationScan(adapter);
+  scheduleAdapterExpirationScan(config);
 
   function getKey(): string | false {
     const sessionKey = config.getSessionKey();
@@ -1274,7 +1290,7 @@ export function createPersistentStorageNamespaceHandle<
           onPersistentStorageError,
         );
 
-  scheduleAdapterExpirationScan(adapter);
+  scheduleAdapterExpirationScan(config);
 
   function getPrefix(): string | false {
     const sessionKey = config.getSessionKey();

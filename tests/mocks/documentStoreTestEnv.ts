@@ -298,7 +298,6 @@ export function createDocumentStoreTestEnv<
                     id: resolutionId,
                     operation,
                   })),
-              adapter: resolvedPersistentStorage.adapter,
               config: resolvedOfflineConfig!,
             });
           }
@@ -350,7 +349,6 @@ export function createDocumentStoreTestEnv<
               id: resolutionId,
               operation,
             })),
-        adapter: resolvedPersistentStorage.adapter,
         config: resolvedOfflineConfig!,
       });
     }
