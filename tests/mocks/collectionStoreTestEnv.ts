@@ -371,6 +371,7 @@ export function createCollectionStoreTestEnv<
                     id: resolutionId,
                     operation,
                   })),
+              adapter: resolvedPersistentStorage.adapter,
               config: resolvedOfflineConfig!,
             });
           }
@@ -433,6 +434,7 @@ export function createCollectionStoreTestEnv<
               id: resolutionId,
               operation,
             })),
+        adapter: resolvedPersistentStorage.adapter,
         config: resolvedOfflineConfig!,
       });
     }

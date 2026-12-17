@@ -66,10 +66,7 @@ import type {
   OfflineMutationUploadsInput,
 } from '../persistentStorage/offlineUploadTypes';
 import type { ParsedPersistedListQueryData } from '../persistentStorage/parsePersistedData';
-import {
-  getPersistenceSessionKeyGetter,
-  getStoreManagerPersistenceGate,
-} from '../persistentStorage/persistenceUtils';
+import { getPersistenceSessionKeyGetter } from '../persistentStorage/persistenceUtils';
 import {
   createProtectedStorageKey,
   isOfflineNetworkModeActiveSync,
@@ -1625,19 +1622,6 @@ export function createListQueryStore<
           testOptions.onSessionKeyChanged,
         )
       : storeManager.getSessionKey;
-  const isAllowedByStoreManager =
-    persistentStorageConfig &&
-    getStoreManagerPersistenceGate(
-      storeManager.persistentStorageEnabled,
-      id,
-      persistentStorageConfig.adapter,
-    );
-  // The store manager's switch also covers the offline queue, which the
-  // store-level `enabled` leaves alone
-  const getOfflineSessionKey = getPersistenceSessionKeyGetter(
-    getSessionKeyForRuntime,
-    isAllowedByStoreManager,
-  );
   const errorNormalizer = storeManager.errorNormalizer;
   const resolvedOfflineSessionForPersistentStorage =
     persistentStorageConfig?.offline === undefined
@@ -1689,10 +1673,11 @@ export function createListQueryStore<
         debugLogger: storeManager.debugLogger,
         logger: storeManager.logger,
         getSessionKey: getPersistenceSessionKeyGetter(
-          getOfflineSessionKey,
+          getSessionKeyForRuntime,
           persistentStorageConfig.enabled,
+          storeManager.persistentStorageEnabled,
+          { id, adapter: persistentStorageConfig.adapter },
         ),
-        isAllowedByStoreManager,
         storeName: id,
       })
     : null;
@@ -1844,9 +1829,6 @@ export function createListQueryStore<
   let offlineController: OfflineStoreController<ResolvedOfflineOperations> | null =
     null;
   function isOfflineFetchModeActive(): boolean {
-    // A store whose offline work the store manager turned off fetches online,
-    // as document and collection stores do
-    if (isAllowedByStoreManager?.() === false) return false;
     return (
       (offlineController?.shouldTreatFetchAsOffline() ?? false) ||
       resolvedOfflineConfig?.session.getOfflineStatus().isOfflineMode ===
@@ -2492,7 +2474,7 @@ export function createListQueryStore<
     >(
       id,
       'listQuery',
-      getOfflineSessionKey,
+      getSessionKeyForRuntime,
       resolvedPersistentStorageConfig.onPersistentStorageError,
       import.meta.env.DEV ? storeManager.debugLogger : undefined,
       resolvedPersistentStorageConfig.adapter,
@@ -2514,7 +2496,7 @@ export function createListQueryStore<
             };
           }),
         getProtectedCacheKeys: (entityRefs) => {
-          const sessionKey = getOfflineSessionKey();
+          const sessionKey = getSessionKeyForRuntime();
           if (sessionKey === false) return [];
           return entityRefs.map((ref) =>
             createProtectedStorageKey(
@@ -3773,7 +3755,6 @@ export function createListQueryStore<
       sessionKey,
       inactiveScope: id,
     });
-    if (isAllowedByStoreManager?.() === false) return false;
 
     return (
       isSessionOfflineMode ||

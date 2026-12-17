@@ -59,12 +59,6 @@ const LOCAL_SYNC_STORAGE_ID = 'local-sync';
 type RemovedStoresAdapterCleanup = {
   storageId: string;
   storeNames: Set<string>;
-  /**
-   * Stores of the adapter the store manager's `persistentStorageEnabled`
-   * doesn't allow in this page: not cleaned, but kept in the marker when
-   * already cleaned.
-   */
-  skippedStoreNames: Set<string>;
   run: (
     storeNames: ReadonlySet<string>,
   ) => Promise<{ unsentRecordsByStore: Map<string, number>; failure: unknown }>;
@@ -73,7 +67,6 @@ type RemovedStoresAdapterCleanup = {
 async function runRemovedStoresCleanup(
   removedStores: readonly RemovedStore[],
   reportError: PersistentStorageErrorHandler,
-  persistentStorageEnabled: ((store: RemovedStore) => boolean) | undefined,
 ): Promise<void> {
   // Read into a Map: storage ids are app-provided strings, so plain object
   // lookups could hit inherited properties such as `constructor`.
@@ -91,8 +84,7 @@ async function runRemovedStoresCleanup(
   // Adapters are grouped by storage id, which the marker is keyed by.
   const cleanups = new Map<string, RemovedStoresAdapterCleanup>();
   const unsupportedStoreNames = new Set<string>();
-  for (const removedStore of removedStores) {
-    const { adapter, id } = removedStore;
+  for (const { adapter, id } of removedStores) {
     const asyncStorage =
       adapter === 'local-sync' ? null : getRemovableStoresAsyncStorage(adapter);
     if (adapter !== 'local-sync' && asyncStorage === null) {
@@ -106,7 +98,6 @@ async function runRemovedStoresCleanup(
       cleanup = {
         storageId,
         storeNames: new Set(),
-        skippedStoreNames: new Set(),
         run:
           asyncStorage?.removeStores ??
           ((storeNames) =>
@@ -117,13 +108,7 @@ async function runRemovedStoresCleanup(
       };
       cleanups.set(storageId, cleanup);
     }
-    // The store manager may not allow the adapter's storage to be opened in
-    // this page (e.g. IndexedDB on public pages): a later page load cleans it.
-    if (persistentStorageEnabled?.(removedStore) === false) {
-      cleanup.skippedStoreNames.add(id);
-    } else {
-      cleanup.storeNames.add(id);
-    }
+    cleanup.storeNames.add(id);
   }
 
   if (unsupportedStoreNames.size > 0) {
@@ -149,9 +134,6 @@ async function runRemovedStoresCleanup(
     for (const storeName of cleanup.storeNames) {
       if (cleanedStoreNames.has(storeName)) done.push(storeName);
       else pending.add(storeName);
-    }
-    for (const storeName of cleanup.skippedStoreNames) {
-      if (cleanedStoreNames.has(storeName)) done.push(storeName);
     }
     if (done.length > 0) nextMarker.set(cleanup.storageId, done);
     if (pending.size > 0)
@@ -219,17 +201,12 @@ function formatStoreNames(storeNames: ReadonlySet<string>): string {
 export function scheduleRemovedStoresCleanup(
   removedStores: readonly RemovedStore[],
   onPersistentStorageError: PersistentStorageErrorHandler | undefined,
-  persistentStorageEnabled: ((store: RemovedStore) => boolean) | undefined,
 ): void {
   if (removedStores.length === 0) return;
 
   const reportError =
     onPersistentStorageError ?? handleManagedLocalStorageBackgroundError;
   scheduleInitialMaintenanceCleanup(() => {
-    void runRemovedStoresCleanup(
-      removedStores,
-      reportError,
-      persistentStorageEnabled,
-    ).catch(reportError);
+    void runRemovedStoresCleanup(removedStores, reportError).catch(reportError);
   });
 }

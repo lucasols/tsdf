@@ -432,64 +432,20 @@ fetched while it was disabled. Switch it at session boundaries, together with
 a store `reset()` when the data in memory must not be saved under the new
 session.
 
-### Deciding for every store in the store manager
-
-`enabled` must be added to each store, and a store added later persists unless
-someone remembers to add it. The store manager's `persistentStorageEnabled`
-decides for every store in one place, from its `id` and `adapter`, so a session
-can persist only an allowlist of stores:
+To decide for every store in one place, use the store manager's
+`persistentStorageEnabled`. It receives each store's `id` and `adapter`, works
+like `enabled`, and both must allow persistence. For example, to persist only
+a few stores on public pages, including none of the stores added later:
 
 ```ts
-// public share pages persist only a few small stores, in localStorage
 const publicPersistedStores = new Set(['user', 'org-data']);
 
 const storeManager = createStoreManager({
   // ...
-  persistentStorageEnabled: ({ id, adapter }) =>
-    !auth.isPublicSession ||
-    (publicPersistedStores.has(id) && adapter === 'local-sync'),
+  persistentStorageEnabled: ({ id }) =>
+    !auth.isPublicSession || publicPersistedStores.has(id),
 });
 ```
-
-It is called like `enabled`, every time a store would read or write storage,
-and both must allow persistence. A store it turns off works like one whose
-`enabled` returns `false` (see above), with these differences, so that the
-device keeps nothing of it:
-
-- The store doesn't open its adapter's storage at all: an IndexedDB or OPFS
-  store doesn't open or create its database, not even for the startup cleanups
-  that otherwise run whatever the session key (expired data of past sessions,
-  `localStorage` left by an earlier adapter).
-- Its offline work is turned off too: offline-enabled mutations run as plain
-  online mutations, and edits queued while the store was allowed are neither
-  restored nor sent. They stay in storage and are sent on a later page load
-  that allows the store again. Without offline work of its own, the store
-  can't send staged uploads: a mutation whose `dependsOnUploads` declares any
-  fails with an error instead of running without them, and its successful
-  deletes don't cancel the queued work of other stores (`cancelledWith`).
-- A `removedStores` entry it returns `false` for is not cleaned, and is cleaned
-  on a later page load that allows it.
-
-Give each store its final answer before the stores are created, for example
-from the session type, and keep it for a session key:
-
-- A store turned on later in the page starts restoring, saving and running its
-  offline work on its next storage access.
-- Turning off a store the page already used stops its restores and saves, but
-  doesn't undo what started: the cleanups scheduled when the store was created
-  can still open its storage, and its hooks keep showing the offline changes
-  they knew of until the page reloads.
-- While a store is off, the session doesn't know its queued changes: the
-  cached data and staged uploads they rely on aren't protected from the
-  cleanups of other stores of the session, and changes kept only in memory
-  after a failed storage write are dropped. Use a session key of their own for
-  sessions that turn stores off, as public pages usually have.
-
-The offline session itself is shared by every store and follows
-`getSessionKey`, not this option: with `offlineSession.uploads`, it can read the
-session's staged uploads from the uploads adapter (e.g.
-`opfsOfflineUploadAdapter`). Leave `uploads` out of the session's config when
-such sessions must not use that storage either.
 
 ## Clearing stored data
 

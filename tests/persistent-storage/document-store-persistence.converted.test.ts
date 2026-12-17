@@ -60,7 +60,6 @@ function createEnv(options: {
   >;
   serverData?: TestData;
   onPersistentStorageError?: (error: unknown) => void;
-  persistenceEnabled?: () => boolean;
 }) {
   return createDocumentStoreTestEnv(options.serverData ?? defaultServerData, {
     id: options.storeName,
@@ -69,7 +68,6 @@ function createEnv(options: {
       adapter: 'local-sync',
       schema: options.schema ?? createConvertedSchema(),
       onPersistentStorageError: options.onPersistentStorageError,
-      enabled: options.persistenceEnabled,
     },
   });
 }
@@ -191,28 +189,6 @@ describe('localStorage: converted document store persistence', () => {
     expect(invalidFinalStore.has(invalidFinalStore.document.storageKey())).toBe(
       false,
     );
-  });
-
-  test('a document whose persistence is turned off is not converted for storage', async () => {
-    const convertToStorage = vi.fn((value: DocumentState) => ({
-      fullName: value.value.name,
-      amount: value.value.value,
-    }));
-    const env = createEnv({
-      storeName: 'doc-converted-disabled',
-      schema: createConvertedSchema({ convertToStorage }),
-      persistenceEnabled: () => false,
-    });
-
-    env.scheduleFetch('highPriority');
-    await flushAllTimers();
-
-    // Nothing is saved, so the fetched document is not converted either: no
-    // work, and no conversion errors reported for data that is never written
-    expect(env.store.state.data).toMatchInlineSnapshot(
-      `value: { name: 'fresh', value: 42 }`,
-    );
-    expect(convertToStorage).not.toHaveBeenCalled();
   });
 
   test('write conversion errors are reported and do not overwrite cached data', async () => {

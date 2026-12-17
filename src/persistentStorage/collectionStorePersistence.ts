@@ -1798,9 +1798,6 @@ export function setupCollectionPersistence<
     }, SAVE_DEBOUNCE_MS);
   }
 
-  /** Session key the store's async startup cleanup is registered under. */
-  let startupCleanupSessionKey: string | null = null;
-
   function attach(
     store: Store<TSFDCollectionState<ItemState, ItemPayload>>,
   ): void {
@@ -1814,7 +1811,6 @@ export function setupCollectionPersistence<
           config.storeName,
           planAsyncStartupCleanup,
         );
-        startupCleanupSessionKey = sessionKey;
       }
     }
     storeRef = store;
@@ -1845,15 +1841,15 @@ export function setupCollectionPersistence<
     unsubscribe?.();
     unsubscribe = null;
     storeRef = null;
-    // The key it was registered under: the current one may differ, or be
-    // `false` once persistence is turned off
-    if (asyncStorageAdapter !== null && startupCleanupSessionKey !== null) {
-      unregisterAsyncStartupStoreCleanup(
-        asyncStorageAdapter,
-        startupCleanupSessionKey,
-        config.storeName,
-      );
-      startupCleanupSessionKey = null;
+    if (localStorageAdapter === null && asyncStorageAdapter !== null) {
+      const sessionKey = config.getSessionKey();
+      if (sessionKey !== false) {
+        unregisterAsyncStartupStoreCleanup(
+          asyncStorageAdapter,
+          sessionKey,
+          config.storeName,
+        );
+      }
     }
     if (localStorageAdapter !== null && maintenanceManifestKey !== null) {
       localStorageAdapter.unregisterMaintenanceCallback(maintenanceManifestKey);

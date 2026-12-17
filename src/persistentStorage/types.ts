@@ -256,62 +256,6 @@ export type AsyncStorageDriver = {
   __resetForTests?(): void | Promise<void>;
 };
 
-// --- Schema Types ---
-
-/** Standard Schema v1 (zod, valibot, arktype, etc.). */
-export type StandardSchemaLike<T> = StandardSchemaV1<unknown, T>;
-
-/** Union of supported schema types for persistent storage validation. */
-export type PersistentStorageSchema<T> = RcType<T> | StandardSchemaLike<T>;
-
-/**
- * Converts between the in-memory store data shape and the persisted storage shape.
- * Use this when the cached representation should differ from the API store format.
- */
-export type ConvertedPersistentStorageDataSchema<TFinal, TStorage> = {
-  /** Schema for the final in-memory store data after hydration. */
-  storeSchema: PersistentStorageSchema<TFinal>;
-  /** Schema for the raw persisted storage representation. */
-  storageSchema: PersistentStorageSchema<TStorage>;
-  /** Converts in-memory store data into the persisted storage representation. */
-  convertToStorage: (value: TFinal) => TStorage;
-  /** Converts persisted storage data into the final in-memory store representation. */
-  convertFromStorage: (value: TStorage) => TFinal;
-};
-
-/**
- * Schema configuration for persisted store data.
- * Accept either the final store schema directly or a converted storage format.
- */
-export type PersistentStorageDataSchema<TFinal, TStorage = unknown> =
-  | PersistentStorageSchema<TFinal>
-  | ConvertedPersistentStorageDataSchema<TFinal, TStorage>;
-
-// --- Cache Entry ---
-
-export type StorageCacheEntry<T> = {
-  /** Cached payload persisted for this key. */
-  data: T;
-  /** Epoch timestamp used for age-based maintenance. */
-  timestamp: number;
-  /** Optional user-configured cache version used for migration-safe hydration. */
-  version?: number;
-};
-
-/** Result entry returned by explicit persistent-storage preload APIs. */
-export type PersistentStoragePreloadResult<
-  Payload extends ValidPayload = ValidPayload,
-> = {
-  /** Payload loaded from storage or fresh store initialization result. */
-  payload: Payload;
-  /** `true` when payload came from storage cache, `false` when loaded from source. */
-  preloaded: boolean;
-};
-
-// --- Config Types ---
-
-export type PersistentStorageErrorHandler = (error: unknown) => void;
-
 /** Managed namespace handle opened by an async storage adapter. */
 export type AsyncStorageNamespaceHandle<
   TValue,
@@ -377,6 +321,62 @@ export type AsyncStorageAdapter = {
   resetForTests?(): void;
 };
 
+// --- Schema Types ---
+
+/** Standard Schema v1 (zod, valibot, arktype, etc.). */
+export type StandardSchemaLike<T> = StandardSchemaV1<unknown, T>;
+
+/** Union of supported schema types for persistent storage validation. */
+export type PersistentStorageSchema<T> = RcType<T> | StandardSchemaLike<T>;
+
+/**
+ * Converts between the in-memory store data shape and the persisted storage shape.
+ * Use this when the cached representation should differ from the API store format.
+ */
+export type ConvertedPersistentStorageDataSchema<TFinal, TStorage> = {
+  /** Schema for the final in-memory store data after hydration. */
+  storeSchema: PersistentStorageSchema<TFinal>;
+  /** Schema for the raw persisted storage representation. */
+  storageSchema: PersistentStorageSchema<TStorage>;
+  /** Converts in-memory store data into the persisted storage representation. */
+  convertToStorage: (value: TFinal) => TStorage;
+  /** Converts persisted storage data into the final in-memory store representation. */
+  convertFromStorage: (value: TStorage) => TFinal;
+};
+
+/**
+ * Schema configuration for persisted store data.
+ * Accept either the final store schema directly or a converted storage format.
+ */
+export type PersistentStorageDataSchema<TFinal, TStorage = unknown> =
+  | PersistentStorageSchema<TFinal>
+  | ConvertedPersistentStorageDataSchema<TFinal, TStorage>;
+
+// --- Cache Entry ---
+
+export type StorageCacheEntry<T> = {
+  /** Cached payload persisted for this key. */
+  data: T;
+  /** Epoch timestamp used for age-based maintenance. */
+  timestamp: number;
+  /** Optional user-configured cache version used for migration-safe hydration. */
+  version?: number;
+};
+
+/** Result entry returned by explicit persistent-storage preload APIs. */
+export type PersistentStoragePreloadResult<
+  Payload extends ValidPayload = ValidPayload,
+> = {
+  /** Payload loaded from storage or fresh store initialization result. */
+  payload: Payload;
+  /** `true` when payload came from storage cache, `false` when loaded from source. */
+  preloaded: boolean;
+};
+
+// --- Config Types ---
+
+export type PersistentStorageErrorHandler = (error: unknown) => void;
+
 /** Injected persistent storage adapter. */
 export type StorageAdapter = 'local-sync' | AsyncStorageAdapter;
 
@@ -429,8 +429,8 @@ type StorePersistentStorageBaseConfig<TFinal, TStorage = unknown> = Omit<
    * storage, and the offline queue is not affected. Defaults to always
    * enabled.
    *
-   * To decide for every store of an app in one place, use the store
-   * manager's `persistentStorageEnabled`: both must allow persistence.
+   * The store manager's `persistentStorageEnabled` does the same for every
+   * store in one place: both must allow persistence.
    */
   enabled?: () => boolean;
 };
@@ -507,12 +507,6 @@ type ResolvedStorePersistentStorageBaseConfig<
   storeName: string;
   /** Internal resolved session scoping reused from the parent store. */
   getSessionKey: () => string | false;
-  /**
-   * The store manager's `persistentStorageEnabled` for this store, when the
-   * manager sets it. `getSessionKey` already applies it; handles also read it
-   * at creation to leave the adapter's startup sweep alone.
-   */
-  isAllowedByStoreManager?: () => boolean;
   /** Store-specific handler or manager fallback. `undefined` means errors are ignored. */
   onPersistentStorageError?: PersistentStorageErrorHandler;
   /** Manager-owned debug logger for persistence internals. */

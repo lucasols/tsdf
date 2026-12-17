@@ -4,6 +4,7 @@ import type {
 } from '../../src/internal/testTimelineTypes';
 import { getOrCreateSessionOfflineCoordinator } from '../../src/persistentStorage/offline/sessionCoordinator';
 import type { OfflineSessionConfig } from '../../src/persistentStorage/offline/types';
+import type { StorageAdapter } from '../../src/persistentStorage/types';
 import type { ScheduleFetchResults } from '../../src/requestScheduler';
 import type { StoreError } from '../../src/utils/storeShared';
 
@@ -120,6 +121,7 @@ export function createOfflineTimelineTestLogger(args: {
   function observeResolutionTimeline(argsToObserve: {
     sessionKey: string | false;
     getOfflineResolutions: () => ResolutionTimelineItem[];
+    adapter: StorageAdapter;
     config: OfflineSessionConfig;
     seedOnly?: boolean;
   }) {
@@ -129,12 +131,9 @@ export function createOfflineTimelineTestLogger(args: {
 
     if (argsToObserve.sessionKey === false) return;
 
-    // Like the session APIs, without the store's adapter: only the store adds
-    // it, once its offline work is active, so the observer opens no storage
-    // the store doesn't.
     const coordinator = getOrCreateSessionOfflineCoordinator(
       argsToObserve.sessionKey,
-      { config: argsToObserve.config },
+      { adapter: argsToObserve.adapter, config: argsToObserve.config },
     );
     unsubscribeResolutionObserver = coordinator.store.subscribe(() => {
       syncResolutionState(argsToObserve.getOfflineResolutions, {
@@ -161,11 +160,13 @@ export function createOfflineTimelineTestLogger(args: {
     },
     attachResolutionObserver(argsToObserve: {
       getOfflineResolutions: () => ResolutionTimelineItem[];
+      adapter: StorageAdapter;
       config: OfflineSessionConfig;
     }) {
       observeResolutionTimeline({
         sessionKey: args.getSessionKey(),
         getOfflineResolutions: argsToObserve.getOfflineResolutions,
+        adapter: argsToObserve.adapter,
         config: argsToObserve.config,
         seedOnly: true,
       });
@@ -173,11 +174,13 @@ export function createOfflineTimelineTestLogger(args: {
     handleSessionKeyChangedForResolutionObserver(argsToObserve: {
       event: TestSessionKeyChangedEvent;
       getOfflineResolutions: () => ResolutionTimelineItem[];
+      adapter: StorageAdapter;
       config: OfflineSessionConfig;
     }) {
       observeResolutionTimeline({
         sessionKey: argsToObserve.event.sessionKey,
         getOfflineResolutions: argsToObserve.getOfflineResolutions,
+        adapter: argsToObserve.adapter,
         config: argsToObserve.config,
         seedOnly: true,
       });

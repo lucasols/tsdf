@@ -478,6 +478,7 @@ export function createListQueryStoreTestEnv<
                   id: resolutionId,
                   operation,
                 })),
+            adapter: resolvedPersistentStorage.adapter,
             config: resolvedOfflineConfig!,
           });
         }
@@ -667,6 +668,7 @@ export function createListQueryStoreTestEnv<
               id: resolutionId,
               operation,
             })),
+        adapter: resolvedPersistentStorage.adapter,
         config: resolvedOfflineConfig!,
       });
     }

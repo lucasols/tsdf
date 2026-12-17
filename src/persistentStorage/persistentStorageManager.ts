@@ -100,6 +100,11 @@ const scheduledAsyncMaintenance = new Map<
   }
 >();
 
+type PersistentStorageRuntimeConfig = Omit<
+  PersistentStorageBaseConfig<never>,
+  'schema'
+> & { debugLogger?: TSDFDebugLogger; logger?: TSDFDebugLogger };
+
 export type PersistentStorageDebugContext = {
   adapterKind: 'async' | 'local-sync';
   debugLogger?: TSDFDebugLogger;
@@ -211,28 +216,7 @@ export function assertValidPersistentStoreName(storeName: string): void {
   );
 }
 
-type PersistentStorageRuntimeConfig = Omit<
-  PersistentStorageBaseConfig<never>,
-  'schema'
-> & {
-  debugLogger?: TSDFDebugLogger;
-  logger?: TSDFDebugLogger;
-  /**
-   * The store manager's `persistentStorageEnabled` for the handle's store.
-   * While it returns `false`, `getSessionKey` returns `false` too.
-   */
-  isAllowedByStoreManager?: () => boolean;
-};
-
-function scheduleAdapterExpirationScan(
-  config: PersistentStorageRuntimeConfig,
-): void {
-  // A store the store manager turns off must not open its storage at all
-  // (e.g. IndexedDB on a device that only allows `localStorage`): the sweep
-  // runs once a store allowed to use the adapter opens a namespace.
-  if (config.isAllowedByStoreManager?.() === false) return;
-
-  const { adapter } = config;
+function scheduleAdapterExpirationScan(adapter: StorageAdapter): void {
   if (adapter === 'local-sync') {
     if (localStorageExpirationScanScheduled) return;
     localStorageExpirationScanScheduled = true;
@@ -674,7 +658,7 @@ export function createPersistentStorageHandle<T>(
     onPersistentStorageError,
   );
 
-  scheduleAdapterExpirationScan(config);
+  scheduleAdapterExpirationScan(adapter);
 
   function getKey(): string | false {
     const sessionKey = config.getSessionKey();
@@ -1007,9 +991,6 @@ export function createPersistentStorageHandle<T>(
 
     debounceTimer = setTimeout(() => {
       debounceTimer = null;
-      // Nothing is written without an active key (e.g. persistence turned
-      // off), so the data isn't built (and converted) for storage either
-      if (config.getSessionKey() === false) return;
 
       try {
         void writeEntry(getData());
@@ -1293,7 +1274,7 @@ export function createPersistentStorageNamespaceHandle<
           onPersistentStorageError,
         );
 
-  scheduleAdapterExpirationScan(config);
+  scheduleAdapterExpirationScan(adapter);
 
   function getPrefix(): string | false {
     const sessionKey = config.getSessionKey();

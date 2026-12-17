@@ -66,10 +66,7 @@ import type {
   OfflineDirectMutationContext,
   OfflineMutationUploadsInput,
 } from '../persistentStorage/offlineUploadTypes';
-import {
-  getPersistenceSessionKeyGetter,
-  getStoreManagerPersistenceGate,
-} from '../persistentStorage/persistenceUtils';
+import { getPersistenceSessionKeyGetter } from '../persistentStorage/persistenceUtils';
 import { createProtectedStorageKey } from '../persistentStorage/persistentStorageManager';
 import { reportMarkedStorageErrorsOnce } from '../persistentStorage/reportStorageErrorOnce';
 import type {
@@ -1088,19 +1085,6 @@ export function createCollectionStore<
           testOptions.onSessionKeyChanged,
         )
       : storeManager.getSessionKey;
-  const isAllowedByStoreManager =
-    persistentStorageConfig &&
-    getStoreManagerPersistenceGate(
-      storeManager.persistentStorageEnabled,
-      id,
-      persistentStorageConfig.adapter,
-    );
-  // The store manager's switch also covers the offline queue, which the
-  // store-level `enabled` leaves alone
-  const getOfflineSessionKey = getPersistenceSessionKeyGetter(
-    getSessionKeyForRuntime,
-    isAllowedByStoreManager,
-  );
   const errorNormalizer = storeManager.errorNormalizer;
   const resolvedOfflineSessionForPersistentStorage =
     persistentStorageConfig?.offline === undefined
@@ -1149,10 +1133,11 @@ export function createCollectionStore<
         debugLogger: storeManager.debugLogger,
         logger: storeManager.logger,
         getSessionKey: getPersistenceSessionKeyGetter(
-          getOfflineSessionKey,
+          getSessionKeyForRuntime,
           persistentStorageConfig.enabled,
+          storeManager.persistentStorageEnabled,
+          { id, adapter: persistentStorageConfig.adapter },
         ),
-        isAllowedByStoreManager,
         storeName: id,
       })
     : null;
@@ -1270,7 +1255,7 @@ export function createCollectionStore<
       ? createOfflineStoreController<ResolvedOfflineOperations>(
           id,
           'collection',
-          getOfflineSessionKey,
+          getSessionKeyForRuntime,
           resolvedPersistentStorageConfig.onPersistentStorageError,
           import.meta.env.DEV ? storeManager.debugLogger : undefined,
           resolvedPersistentStorageConfig.adapter,
@@ -1292,7 +1277,7 @@ export function createCollectionStore<
                 };
               }),
             getProtectedCacheKeys: (entityRefs) => {
-              const sessionKey = getOfflineSessionKey();
+              const sessionKey = getSessionKeyForRuntime();
               if (sessionKey === false) return [];
               return entityRefs.map((ref) =>
                 createProtectedStorageKey(

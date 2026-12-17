@@ -1142,8 +1142,6 @@ export function createOfflineStoreController<
 
     // Stores pass the `getSessionKey` of the store manager that owns
     // `offlineSession`, so it is read once instead of comparing both reads.
-    // It returns `false` while the manager's `persistentStorageEnabled`
-    // turns the store off: the store then has no offline work of its own.
     const targetSessionKey = getSessionKey();
 
     if (targetSessionKey === false) {
@@ -6348,19 +6346,6 @@ export function createOfflineStoreController<
     const current = operations[operationName]?.dependsOnUploads
       ? await ensureSessionForUploadDependencies(operationName)
       : null;
-    // A store the store manager's `persistentStorageEnabled` turns off has
-    // no offline work of its own, so it can't send the uploads a mutation
-    // depends on: it fails instead of running without them.
-    if (
-      !current &&
-      getSessionKey() === false &&
-      offlineSession.getSessionKey() !== false &&
-      getDependencyUploadIds({ operationName, input: offline.input }).length > 0
-    ) {
-      throw new Error(
-        `[tsdf] Store "${storeName}" can't run "${operationName}": the store manager's persistentStorageEnabled turns the store off, and its mutations don't support dependsOnUploads.`,
-      );
-    }
     const dependencyUploadIds = current
       ? prepareMutationWithSession(current, {
           operation: offline.operation,
@@ -6793,7 +6778,7 @@ export function createOfflineStoreController<
     hydrateIfNeeded,
     waitForHydrationBeforeFetch,
     isHydrated: () => {
-      const sessionKey = getSessionKey();
+      const sessionKey = offlineSession.getSessionKey();
       return sessionKey === false || hydratedSessionKey === sessionKey;
     },
     canQueueMutation,

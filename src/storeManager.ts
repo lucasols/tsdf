@@ -531,49 +531,25 @@ export type CreateStoreManagerOptions<
   /** Global fallback for persistent storage failures when a store does not provide its own handler. */
   onPersistentStorageError?: PersistentStorageErrorHandler;
   /**
-   * Decides, for each attached store with `persistentStorage`, whether it
-   * uses its persistent storage. Defaults to every store.
+   * Decides, for each attached store with `persistentStorage`, whether its
+   * persistent storage is used: the store-level `persistentStorage.enabled`
+   * for every store in one place. Defaults to every store.
    *
-   * Read every time a store would read or write storage, like the store's own
-   * `persistentStorage.enabled`, and both must allow it. While it returns
-   * `false`, the store works as if its session key were not ready:
-   *
-   * - Nothing is restored and nothing is saved. Data saved before stays in
-   *   storage.
-   * - The store doesn't open its adapter's storage at all, so an
-   *   IndexedDB or OPFS store doesn't create or open its database.
-   * - Its offline-enabled mutations run online and its offline queue and
-   *   pending resolutions are not restored nor replayed (they stay in
-   *   storage), unlike with the store-level `enabled`, which leaves the
-   *   offline queue working. A mutation whose `dependsOnUploads` declares
-   *   uploads fails with an error, and its deletes don't cancel other
-   *   stores' queued work (`cancelledWith`).
-   * - `removedStores` entries it returns `false` for are not cleaned until a
-   *   page load where it returns `true`.
-   *
-   * Only the store is affected: browser tabs sync and the offline session
-   * keep following `getSessionKey`.
-   *
-   * Give each store its final answer before the stores are created (e.g.
-   * from the session type), and keep it for a session key. A store turned
-   * on later starts restoring, saving and running its offline work, but
-   * turning off a store already used in the page doesn't undo what started
-   * (cleanups scheduled when the store was created can still open its
-   * storage). While a store is off, its queued offline changes are not
-   * known to the session, so the cached data and staged uploads they rely on
-   * are not protected from other stores' cleanups, and changes kept only in
-   * memory after a failed write are dropped.
+   * Read every time a store would read or write storage, and both this and
+   * the store's own `enabled` must allow it. While it returns `false`, the
+   * store behaves as with `enabled` returning `false`: nothing is restored
+   * nor saved, data saved before stays in storage, and the offline queue is
+   * not affected.
    *
    * @example
    * ```ts
-   * // public pages persist only a few small stores, in localStorage
+   * // public pages persist only a few small stores
    * const publicPersistedStores = new Set(['user', 'org-data']);
    *
    * createStoreManager({
    *   // ...
-   *   persistentStorageEnabled: ({ id, adapter }) =>
-   *     !isPublicSession ||
-   *     (publicPersistedStores.has(id) && adapter === 'local-sync'),
+   *   persistentStorageEnabled: ({ id }) =>
+   *     !isPublicSession || publicPersistedStores.has(id),
    * });
    * ```
    */
@@ -817,7 +793,6 @@ export function createStoreManager<
   scheduleRemovedStoresCleanup(
     removedStores,
     reportMarkedStorageErrorsOnce(options.onPersistentStorageError),
-    options.persistentStorageEnabled,
   );
 
   return storeManager;
