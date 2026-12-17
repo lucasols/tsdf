@@ -1844,6 +1844,9 @@ export function createListQueryStore<
   let offlineController: OfflineStoreController<ResolvedOfflineOperations> | null =
     null;
   function isOfflineFetchModeActive(): boolean {
+    // A store whose offline work the store manager turned off fetches online,
+    // as document and collection stores do
+    if (isAllowedByStoreManager?.() === false) return false;
     return (
       (offlineController?.shouldTreatFetchAsOffline() ?? false) ||
       resolvedOfflineConfig?.session.getOfflineStatus().isOfflineMode ===
@@ -3770,6 +3773,7 @@ export function createListQueryStore<
       sessionKey,
       inactiveScope: id,
     });
+    if (isAllowedByStoreManager?.() === false) return false;
 
     return (
       isSessionOfflineMode ||

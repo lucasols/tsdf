@@ -75,6 +75,7 @@ function createDirectUploadTestEnv({
   offlineSession = {},
   uploadAttempts = [],
   directRequestAttempts = [],
+  persistentStorageEnabled,
 }: {
   sessionKey: string;
   /** Session classifiers and gate under test (network and uploads are added here). */
@@ -83,6 +84,8 @@ function createDirectUploadTestEnv({
   uploadAttempts?: RequestError[];
   /** Outcome of each direct request, in order. Calls past the end succeed. */
   directRequestAttempts?: RequestError[];
+  /** The store manager's per-store persistence switch. */
+  persistentStorageEnabled?: () => boolean;
 }) {
   const requests: string[] = [];
   let uploadCalls = 0;
@@ -92,6 +95,7 @@ function createDirectUploadTestEnv({
   const storeManager = createStoreManager({
     getSessionKey: () => activeSessionKey,
     errorNormalizer: normalizeError,
+    persistentStorageEnabled,
     offlineSession: {
       ...offlineSession,
       network: network.config,
@@ -286,6 +290,36 @@ test('a mutation that runs online gets the declared uploads already uploaded and
     ).unwrap(),
   ).toMatchInlineSnapshot(`"server:asset-1"`);
   expect(requests).toHaveLength(2);
+
+  unmount();
+});
+
+test('a store whose persistence the store manager turns off still gets the declared uploads already uploaded', async () => {
+  const mockBrowserOpfs = createMockBrowserOpfs();
+  // The store's own offline work is off, but the session's uploads are not:
+  // the app can still stage files for the mutations the store runs online
+  const { env, requests, unmount, ...actions } = createDirectUploadTestEnv({
+    sessionKey: 'direct-upload-store-turned-off',
+    persistentStorageEnabled: () => false,
+  });
+  await flushAllTimers();
+
+  await actions.stageUpload();
+  const result = await actions.saveAttachment();
+
+  // The file is uploaded first and the request gets its server ref, instead
+  // of running without the attachment
+  expect(result.unwrap()).toMatchInlineSnapshot(`
+    data: { value: 3 }
+    kind: 'online'
+  `);
+  expect(requests).toMatchInlineSnapshot(
+    `['upload asset-1 -> server:asset-1', 'direct request with "server:asset-1"']`,
+  );
+
+  // The request consumed the upload, so the staged file is deleted
+  expect(actions.getUploads()).toMatchInlineSnapshot(`[]`);
+  expect(getOpfsDirTree(mockBrowserOpfs)).toMatchInlineSnapshot(`"empty"`);
 
   unmount();
 });

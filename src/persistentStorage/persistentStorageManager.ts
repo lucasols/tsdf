@@ -1007,6 +1007,9 @@ export function createPersistentStorageHandle<T>(
 
     debounceTimer = setTimeout(() => {
       debounceTimer = null;
+      // Nothing is written without an active key (e.g. persistence turned
+      // off), so the data isn't built (and converted) for storage either
+      if (config.getSessionKey() === false) return;
 
       try {
         void writeEntry(getData());

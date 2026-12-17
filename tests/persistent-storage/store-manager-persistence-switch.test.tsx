@@ -11,6 +11,7 @@ import {
 } from 'vitest';
 import type {
   PersistentStorageStoreInfo,
+  RemovedStore,
   StorageAdapter,
 } from '../../src/main';
 import { createIndexedDbPersistentStorageForTests } from '../../src/persistentStorage/indexedDbAsyncStorageAdapter';
@@ -63,12 +64,14 @@ let openEnvs: Disposable[] = [];
 
 function createAppStoreManager(
   persistentStorageEnabled?: (store: PersistentStorageStoreInfo) => boolean,
+  removedStores?: RemovedStore[],
 ) {
   return createStoreManager({
     errorNormalizer: normalizeError,
     getSessionKey: () => sessionKey,
     offlineSession: { network: network.config },
     persistentStorageEnabled,
+    removedStores,
     onPersistentStorageError: (error) => {
       persistentStorageErrors.push(
         error instanceof Error ? error.message : String(error),
@@ -130,6 +133,8 @@ function createRowsEnv(
   storeManager: AppStoreManager,
   name: string,
   adapter: StorageAdapter = 'local-sync',
+  /** Joins the offline session, without operations of its own. */
+  withOffline = false,
 ) {
   return track(
     createListQueryStoreTestEnv<Row>(
@@ -143,6 +148,7 @@ function createRowsEnv(
           schema: rowSchema,
           itemPayloadSchema: rc_string,
           queryPayloadSchema: rc_object({ tableId: rc_string }),
+          offline: withOffline ? {} : undefined,
         },
       },
     ),
@@ -390,6 +396,79 @@ describe('store manager persistentStorageEnabled', () => {
     `);
   });
 
+  test('a removed store the option turns off is cleaned on a later page load that allows it', async () => {
+    // -- Visit 1: `old-settings` still exists and persists its data --
+    const oldSettings = createNamedDocEnv(
+      createAppStoreManager(),
+      'old-settings',
+      'dark',
+    );
+    renderHook(() => oldSettings.apiStore.useDocument());
+    await flushAllTimers();
+
+    // -- Visit 2: the store was deleted from the app, on a public page that
+    // doesn't allow it: its data is left alone --
+    reloadPage();
+    const removedStores: RemovedStore[] = [
+      { id: 'old-settings', adapter: 'local-sync' },
+    ];
+    createAppStoreManager(isPersistedOnPublicPages, removedStores);
+    await flushAllTimers();
+
+    expect(getLocalStorageTree()).toMatchInlineSnapshot(`
+      "tsdf (0.27 kb)
+      ├ _m (0.16 kb)
+      │ ├ g (0.04 kb)
+      │ └ r.s:org1:public.old-settings.m (0.11 kb)
+      └ org1:public.old-settings (0.11 kb)"
+    `);
+
+    // -- Visit 3: a page that allows it removes it --
+    reloadPage();
+    createAppStoreManager(undefined, removedStores);
+    await flushAllTimers();
+
+    expect(getLocalStorageTree()).toMatchInlineSnapshot(`
+      "tsdf._m (0.12 kb)
+      ├ g (0.04 kb)
+      └ rs (0.06 kb)"
+    `);
+  });
+
+  test('an offline-enabled list query the option turns off fetches from the server while the session is in offline mode, like the other stores', async () => {
+    const storeManager = createAppStoreManager(isPersistedOnPublicPages);
+    const rows = createRowsEnv(storeManager, 'row v1', 'local-sync', true);
+    const counter = createOfflineCounterEnv(storeManager);
+
+    // Only the offline session goes offline: requests that don't go through
+    // it, such as those of stores whose offline work is off, still reach the
+    // server
+    (await storeManager.setForcedOfflineMode(true)).unwrap();
+
+    const rowsHook = renderHook(() => rows.apiStore.useListQuery(rowsQuery));
+    const counterHook = renderHook(() => counter.apiStore.useDocument());
+    counter.apiStore.invalidateData('highPriority');
+    await flushAllTimers();
+
+    expect({
+      rows: {
+        status: rowsHook.result.current.status,
+        items: rowsHook.result.current.items.map((row) => row.name),
+        requests: rows.serverTable.getRequestHistory('list').length,
+      },
+      counter: {
+        status: counterHook.result.current.status,
+        requests: counter.serverMock.fetchHistory.length,
+      },
+    }).toMatchInlineSnapshot(`
+      counter: { requests: 1, status: 'success' }
+      rows:
+        items: ['row v1']
+        requests: 1
+        status: 'success'
+    `);
+  });
+
   test('offline-enabled mutations of a store the option turns off run online, and its queued changes are kept for a session that allows it', async () => {
     // -- Visit 1: the counter is allowed; the user edits it while offline --
     const firstCounter = createOfflineCounterEnv(createAppStoreManager());
@@ -499,8 +578,9 @@ describe('stores on an adapter the option turns off', () => {
     await flushAllTimers();
     expect(openDatabase).toHaveBeenCalled();
 
-    // -- Visit 2, 13 hours later (past the 12h cooldown of the expiry sweep): a public page that only allows `localStorage`
-    // stores, with a store deleted from the app that used the same database --
+    // -- Visit 2, 13 hours later (past the 12h cooldown of the expiry sweep):
+    // a public page that only allows `localStorage` stores, with a store
+    // deleted from the app that used the same database --
     reloadPage();
     openDatabase.mockClear();
     await advanceTime(13 * 60 * 60_000);

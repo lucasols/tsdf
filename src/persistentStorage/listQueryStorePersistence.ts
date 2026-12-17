@@ -4796,6 +4796,9 @@ export function setupListQueryPersistence<
     }, SAVE_DEBOUNCE_MS);
   }
 
+  /** Session key the store's async startup cleanup is registered under. */
+  let startupCleanupSessionKey: string | null = null;
+
   function attach(store: Store<State>): void {
     syncMaintenanceRegistration();
     if (localStorageAdapter === null && asyncStorageAdapter !== null) {
@@ -4807,6 +4810,7 @@ export function setupListQueryPersistence<
           config.storeName,
           planAsyncStartupCleanup,
         );
+        startupCleanupSessionKey = sessionKey;
       }
     }
     storeRef = store;
@@ -4844,15 +4848,15 @@ export function setupListQueryPersistence<
     unsubscribe?.();
     unsubscribe = null;
     storeRef = null;
-    if (localStorageAdapter === null && asyncStorageAdapter !== null) {
-      const sessionKey = config.getSessionKey();
-      if (sessionKey !== false) {
-        unregisterAsyncStartupStoreCleanup(
-          asyncStorageAdapter,
-          sessionKey,
-          config.storeName,
-        );
-      }
+    // The key it was registered under: the current one may differ, or be
+    // `false` once persistence is turned off
+    if (asyncStorageAdapter !== null && startupCleanupSessionKey !== null) {
+      unregisterAsyncStartupStoreCleanup(
+        asyncStorageAdapter,
+        startupCleanupSessionKey,
+        config.storeName,
+      );
+      startupCleanupSessionKey = null;
     }
     if (localStorageAdapter !== null && maintenanceCallbackKey !== null) {
       localStorageAdapter.unregisterMaintenanceCallback(maintenanceCallbackKey);

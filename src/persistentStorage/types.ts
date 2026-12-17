@@ -256,42 +256,6 @@ export type AsyncStorageDriver = {
   __resetForTests?(): void | Promise<void>;
 };
 
-/** Managed namespace handle opened by an async storage adapter. */
-export type AsyncStorageNamespaceHandle<
-  TValue,
-  TCustomMetadata extends Record<string, unknown> = Record<string, unknown>,
-> = {
-  /** Reads one decoded value and metadata by raw namespace key. */
-  get(
-    key: string,
-    options?: AsyncStorageReadOptions,
-  ): Promise<AsyncStorageNamespaceGetResult<TValue, TCustomMetadata> | null>;
-  /** Reads many decoded values and metadata records by raw namespace key. */
-  getMany(
-    keys: string[],
-    options?: AsyncStorageReadOptions,
-  ): Promise<
-    Array<AsyncStorageNamespaceGetResult<TValue, TCustomMetadata> | null>
-  >;
-  /** Lists raw record keys in this namespace. */
-  listKeys(): Promise<string[]>;
-  /** Applies batched writes, removes, touches, and cleanup policy changes. */
-  commit(
-    args: AsyncStorageNamespaceCommitArgs<TValue, TCustomMetadata>,
-  ): Promise<void>;
-  /** Lists metadata for all records in this namespace. */
-  listMetadata(args?: {
-    order?: AsyncStorageMetadataOrder;
-  }): Promise<AsyncStorageEntryMetadata<TCustomMetadata>[]>;
-  /** Lists metadata matching a custom metadata equality filter. */
-  listMetadataByFilter?(args: {
-    filter: { equals: unknown; key: string };
-    order?: AsyncStorageMetadataOrder;
-  }): Promise<AsyncStorageEntryMetadata<TCustomMetadata>[]>;
-  /** Removes every record in this namespace. */
-  clear(): Promise<void>;
-};
-
 // --- Schema Types ---
 
 /** Standard Schema v1 (zod, valibot, arktype, etc.). */
@@ -347,6 +311,42 @@ export type PersistentStoragePreloadResult<
 // --- Config Types ---
 
 export type PersistentStorageErrorHandler = (error: unknown) => void;
+
+/** Managed namespace handle opened by an async storage adapter. */
+export type AsyncStorageNamespaceHandle<
+  TValue,
+  TCustomMetadata extends Record<string, unknown> = Record<string, unknown>,
+> = {
+  /** Reads one decoded value and metadata by raw namespace key. */
+  get(
+    key: string,
+    options?: AsyncStorageReadOptions,
+  ): Promise<AsyncStorageNamespaceGetResult<TValue, TCustomMetadata> | null>;
+  /** Reads many decoded values and metadata records by raw namespace key. */
+  getMany(
+    keys: string[],
+    options?: AsyncStorageReadOptions,
+  ): Promise<
+    Array<AsyncStorageNamespaceGetResult<TValue, TCustomMetadata> | null>
+  >;
+  /** Lists raw record keys in this namespace. */
+  listKeys(): Promise<string[]>;
+  /** Applies batched writes, removes, touches, and cleanup policy changes. */
+  commit(
+    args: AsyncStorageNamespaceCommitArgs<TValue, TCustomMetadata>,
+  ): Promise<void>;
+  /** Lists metadata for all records in this namespace. */
+  listMetadata(args?: {
+    order?: AsyncStorageMetadataOrder;
+  }): Promise<AsyncStorageEntryMetadata<TCustomMetadata>[]>;
+  /** Lists metadata matching a custom metadata equality filter. */
+  listMetadataByFilter?(args: {
+    filter: { equals: unknown; key: string };
+    order?: AsyncStorageMetadataOrder;
+  }): Promise<AsyncStorageEntryMetadata<TCustomMetadata>[]>;
+  /** Removes every record in this namespace. */
+  clear(): Promise<void>;
+};
 
 /** Managed async adapter consumed by TSDF persistence internals. */
 export type AsyncStorageAdapter = {

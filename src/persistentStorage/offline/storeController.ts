@@ -6348,6 +6348,17 @@ export function createOfflineStoreController<
     const current = operations[operationName]?.dependsOnUploads
       ? await ensureSessionForUploadDependencies(operationName)
       : null;
+    if (!current && operations[operationName]?.dependsOnUploads) {
+      const uploadsSession = getUploadsSessionOfTurnedOffStore();
+      if (uploadsSession) {
+        return runUnqueuedMutationOfTurnedOffStore(
+          uploadsSession,
+          operationName,
+          offline.input,
+          directMutation,
+        );
+      }
+    }
     const dependencyUploadIds = current
       ? prepareMutationWithSession(current, {
           operation: offline.operation,
@@ -6391,6 +6402,76 @@ export function createOfflineStoreController<
       ),
     );
     void deleteOrphanedDependencyUploads(current, [{ dependencyUploadIds }]);
+    return result;
+  }
+
+  /**
+   * The session whose uploads a store the store manager's
+   * `persistentStorageEnabled` turned off still uses: its own offline work is
+   * off, so `getSessionKey` is `false`, but the session's uploads are not.
+   * Reached without the store's adapter, so the store's storage stays closed.
+   */
+  function getUploadsSessionOfTurnedOffStore(): ReturnType<
+    typeof getOrCreateSessionOfflineCoordinator
+  > | null {
+    if (isDisposed || getSessionKey() !== false) return null;
+    const sessionKey = offlineSession.getSessionKey();
+    if (sessionKey === false) return null;
+
+    return getOrCreateSessionOfflineCoordinator(sessionKey, {
+      ...(appVersion !== undefined ? { appVersion } : undefined),
+      onPersistentStorageError,
+      ...(import.meta.env.DEV ? { debugLogger: activeDebugLogger } : undefined),
+      config: sessionConfig,
+      uploads: getOfflineSessionUploadsConfig(offlineSession),
+    });
+  }
+
+  /**
+   * `runUnqueuedMutation` of a store the store manager turned off: the
+   * uploads the mutation depends on are sent through the session first, as
+   * for any mutation that runs online, so it never runs without them.
+   */
+  async function runUnqueuedMutationOfTurnedOffStore<T>(
+    session: ReturnType<typeof getOrCreateSessionOfflineCoordinator>,
+    operationName: string,
+    input: unknown,
+    directMutation: (ctx: OfflineDirectMutationContext) => Promise<T>,
+  ): Promise<T> {
+    const operation = operations[operationName];
+    const validatedInput = operation
+      ? validateWithSchema(operation.inputSchema, input)
+      : null;
+    if (validatedInput === null) {
+      throw new Error(`Invalid offline operation input for "${operationName}"`);
+    }
+    const dependencyUploadIds = getDependencyUploadIds({
+      operationName,
+      input: validatedInput,
+    });
+    if (dependencyUploadIds.length === 0) {
+      return directMutation(createDirectMutationContext(input));
+    }
+
+    const isSessionStillUsed = () =>
+      offlineSession.getSessionKey() === session.sessionKey;
+    await session.waitForStoredUploads();
+    let resolvedRefsById: Record<string, ValidPayload>;
+    try {
+      resolvedRefsById = await session.resolveUploadIds(
+        dependencyUploadIds,
+        isSessionStillUsed,
+      );
+    } catch (error) {
+      if (!isSessionStillUsed()) throw new OfflineSessionUnavailableError();
+      throw error;
+    }
+    if (!isSessionStillUsed()) throw new OfflineSessionUnavailableError();
+
+    const result = await directMutation(
+      createDirectMutationContext(input, resolvedRefsById),
+    );
+    void session.deleteUnreferencedUploads(dependencyUploadIds);
     return result;
   }
 

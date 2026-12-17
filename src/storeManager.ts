@@ -552,6 +552,16 @@ export type CreateStoreManagerOptions<
    * Only the store is affected: browser tabs sync and the offline session
    * keep following `getSessionKey`.
    *
+   * Give each store its final answer before the stores are created (e.g.
+   * from the session type), and keep it for a session key. A store turned
+   * on later starts restoring, saving and running its offline work, but
+   * turning off a store already used in the page doesn't undo what started
+   * (cleanups scheduled when the store was created can still open its
+   * storage). While a store is off, its queued offline changes are not
+   * known to the session, so the cached data and staged uploads they rely on
+   * are not protected from other stores' cleanups, and changes kept only in
+   * memory after a failed write are dropped.
+   *
    * @example
    * ```ts
    * // public pages persist only a few small stores, in localStorage
