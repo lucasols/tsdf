@@ -1479,7 +1479,7 @@ describe('indexeddb async storage efficiency: collection', () => {
         storeName,
       }),
     ).toMatchInlineSnapshot(`
-      a: 1735689613859
+      a: 1735689616347
 
       d:
         value: { id: '1', name: 'Fetched user' }
@@ -1490,9 +1490,7 @@ describe('indexeddb async storage efficiency: collection', () => {
     `);
     expect(firstMountOperations).toMatchInlineSnapshot(`
       ""
-      1ms | 📖 entries.getMany scope=["sess1","col-remount-no-cache","collection.item"] keys=["\\"1"] -> []
-      1.811s | 🔎 entries.byScopeLastAccessAt scope=["sess1","col-remount-no-cache","collection.item"] order=lru-desc -> []
-      1.851s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","col-remount-no-cache","collection.item"] put=["\\"1"] delete=[] touch=[] static-policy
+      4.352s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","col-remount-no-cache","collection.item"] put=["\\"1"] delete=[] touch=[] static-policy
       ""
     `);
     expect(remountOperations).toMatchInlineSnapshot(`"empty"`);

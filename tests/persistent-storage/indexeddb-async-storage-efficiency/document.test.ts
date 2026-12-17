@@ -222,8 +222,7 @@ describe('indexeddb async storage efficiency: document', () => {
     );
     expect(firstMountOperations).toMatchInlineSnapshot(`
       ""
-      1ms | 📖 entries.getMany scope=["sess1","doc-remount-no-cache","document"] keys=["d"] -> []
-      1.851s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","doc-remount-no-cache","document"] put=["d"] delete=[] touch=[]
+      1.85s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","doc-remount-no-cache","document"] put=["d"] delete=[] touch=[]
       ""
     `);
     expect(remountOperations).toMatchInlineSnapshot(`"empty"`);

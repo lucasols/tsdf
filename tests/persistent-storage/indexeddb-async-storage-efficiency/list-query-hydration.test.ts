@@ -281,7 +281,7 @@ describe('indexeddb async storage efficiency: list-query', () => {
       }),
     ).toMatchInlineSnapshot(`
       entries:
-        "users||1: { a: 1735689613862, f: '*', p: 'users||1' }
+        "users||1: { a: 1735689613857, f: '*', p: 'users||1' }
     `);
     expect(
       await readListQueryItemPayloadSnapshot({

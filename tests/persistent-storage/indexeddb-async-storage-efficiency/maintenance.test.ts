@@ -224,6 +224,7 @@ describe('indexeddb async storage efficiency: maintenance', () => {
       time    |
       12s     | 📖 #1 ❌ tsdf._am.g (async global maintenance)
       .       | 📖 #2 ❌ tsdf-indexeddb-recovery:startup-cleanup-db
+      .       | 📖 #2 ❌ tsdf-indexeddb-recovery:startup-cleanup-db
       12.007s | 📖 #3 ❌ tsdf.sess1._o_.s (entry data)
       12.012s | ✍️ #1 ❌->✅ tsdf._am.g (async global maintenance) | ❌ -> 0.14 kb
       "
@@ -1133,6 +1134,88 @@ describe('indexeddb async storage efficiency: maintenance', () => {
       databaseCreated: '❌'
       maintenanceRecorded: '❌'
     `);
+  });
+
+  test('a session whose IndexedDB stores are all turned off does not create the database', async () => {
+    // First visit of a public share page: TSDF never wrote to this origin.
+    // The page has a session key, but persists only local-sync stores, and
+    // its offline session is turned off.
+    const mockAdapter = createIndexedDbPersistentStorageTestStore();
+    const storeManager = createStoreManager({
+      errorNormalizer: normalizeError,
+      getSessionKey: () => 'public:share-token',
+      persistentStorageEnabled: ({ adapter }) => adapter === 'local-sync',
+      offlineSession: { enabled: () => false },
+    });
+
+    // A store with offline work that persists in IndexedDB on private pages
+    const turnedOffEnv = createDocumentStoreTestEnv<
+      { name: string; value: number },
+      ProtectedDocumentOfflineOperations
+    >(
+      { name: 'doc', value: 1 },
+      {
+        id: 'indexeddb-doc',
+        getSessionKey: storeManager.getSessionKey,
+        storeManager,
+        persistentStorage: {
+          adapter: mockAdapter.adapter,
+          schema: wrappedDocumentSchema,
+          offline: {
+            operations: {
+              markProtected: {
+                inputSchema: rc_object({ value: rc_number }),
+                kind: 'update',
+                execute: ({ input }) => input,
+              },
+            },
+          },
+        },
+      },
+    );
+    // The store the page does persist
+    const localSyncEnv = createDocumentStoreTestEnv(
+      { name: 'org', value: 2 },
+      {
+        id: 'org-data',
+        getSessionKey: storeManager.getSessionKey,
+        storeManager,
+        persistentStorage: {
+          adapter: 'local-sync',
+          schema: wrappedDocumentSchema,
+        },
+      },
+    );
+
+    // Both stores load, and the mutation of the store with offline work
+    // boots the offline session
+    turnedOffEnv.scheduleFetch('highPriority');
+    localSyncEnv.scheduleFetch('highPriority');
+    await advanceTime(1810);
+    await resolveAfterIndexedDbTimers(
+      turnedOffEnv.apiStore.performMutation({
+        mutation: () => Promise.resolve({ name: 'doc', value: 3 }),
+        offline: { operation: 'markProtected', input: { value: 3 } },
+      }),
+    );
+    await waitForScheduledCleanup();
+
+    // Creating the database would write storage on a page that must not use
+    // IndexedDB (and fails on iOS devices with a full disk), while the
+    // local-sync store still persists.
+    const databaseNames = (await indexedDB.databases()).map(({ name }) => name);
+    expect({
+      databaseCreated: databaseNames.includes(mockAdapter.databaseName),
+      localSyncPersisted: Object.keys(localStorage).some((key) =>
+        key.includes('org-data'),
+      ),
+    }).toMatchInlineSnapshot(`
+      databaseCreated: '❌'
+      localSyncPersisted: '✅'
+    `);
+
+    turnedOffEnv.apiStore.dispose();
+    localSyncEnv.apiStore.dispose();
   });
 
   test('every storage of the app expires its data when the app uses several async adapters', async () => {

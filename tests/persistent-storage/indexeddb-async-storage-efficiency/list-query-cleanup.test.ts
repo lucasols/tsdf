@@ -614,9 +614,7 @@ describe('indexeddb async storage efficiency: list-query', () => {
     );
     expect(operationsBreakdown).toMatchInlineSnapshot(`
       ""
-      1.811s | 🔎 entries.byScopeLastAccessAt scope=["sess1","lq-empty-query-manifest","listQuery.item"] order=lru-desc -> []
-      1.813s | 🔎 entries.byScopeLastAccessAt scope=["sess1","lq-empty-query-manifest","listQuery.query"] order=lru-desc -> []
-      1.859s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","lq-empty-query-manifest","listQuery.query"] put=["{filters:[{field:\\"name\\",op:\\"eq\\",value:\\"Missing user\\"}],tableId:\\"users\\"}"] delete=[] touch=[] static-policy
+      1.862s | ✍️ tx(entries, namespacePolicies).commit scope=["sess1","lq-empty-query-manifest","listQuery.query"] put=["{filters:[{field:\\"name\\",op:\\"eq\\",value:\\"Missing user\\"}],tableId:\\"users\\"}"] delete=[] touch=[] static-policy
       ""
     `);
     expect(
@@ -628,7 +626,7 @@ describe('indexeddb async storage efficiency: list-query', () => {
     ).toMatchInlineSnapshot(`
       entries:
         {filters:[{field:"name",op:"eq",value:"Missing user"}],tableId:"users"}:
-          a: 1735689613862
+          a: 1735689613857
           p:
             filters:
               - { field: 'name', op: 'eq', value: 'Missing user' }
@@ -921,8 +919,8 @@ describe('indexeddb async storage efficiency: list-query', () => {
       }),
     ).toMatchInlineSnapshot(`
       entries:
-        "admins||4: { a: 1735689619221, p: 'admins||4' }
-        "users||3: { a: 1735689616208, p: 'users||3' }
+        "admins||4: { a: 1735689619266, p: 'admins||4' }
+        "users||3: { a: 1735689616253, p: 'users||3' }
 
       staticPolicy: { b: 147 }
     `);
@@ -935,10 +933,10 @@ describe('indexeddb async storage efficiency: list-query', () => {
     ).toMatchInlineSnapshot(`
       entries:
         {tableId:"admins"}:
-          a: 1735689619175
+          a: 1735689619220
           p: { tableId: 'admins' }
         {tableId:"users"}:
-          a: 1735689616162
+          a: 1735689616207
           p: { tableId: 'users' }
     `);
     expect(

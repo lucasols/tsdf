@@ -816,6 +816,37 @@ function deleteDatabase(databaseName: string): Promise<void> {
   });
 }
 
+/**
+ * The names of the origin's databases, listed without opening any, since
+ * opening creates the database. `null` where they can't be listed:
+ * `indexedDB.databases()` is missing (Firefox before 126) or failed.
+ * `'stalled'` when it stopped answering, timed like an open of `databaseName`.
+ */
+function listDatabaseNames(
+  databaseName: string,
+): Promise<string[] | null | 'stalled'> {
+  // Typed as optional: the DOM types assume every browser has it
+  const factory: { databases?: IDBFactory['databases'] } = indexedDB;
+  if (factory.databases === undefined) return Promise.resolve(null);
+
+  return new Promise((resolve) => {
+    const watch = new IndexedDbStallWatch(databaseName, null);
+    watch.rejecters.push(() => resolve('stalled'));
+    indexedDB.databases().then(
+      (databases) => {
+        watch.stop();
+        resolve(
+          databases.flatMap(({ name }) => (name === undefined ? [] : [name])),
+        );
+      },
+      () => {
+        watch.stop();
+        resolve(null);
+      },
+    );
+  });
+}
+
 type IndexedDbStructureInspection = {
   stores: Array<{
     autoIncrement: boolean;
@@ -862,6 +893,13 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
 
   #database: IDBDatabase | null = null;
   #databasePromise: Promise<IDBDatabase> | null = null;
+  /**
+   * Set once a connection opened or the database was listed: the operations
+   * of `#withExistingConnection` no longer check that it exists.
+   */
+  #databaseKnownToExist = false;
+  /** The running `#databaseMayExist` check, shared by the reads that wait on it. */
+  #databaseExistenceCheck: Promise<boolean | 'stalled'> | null = null;
   /**
    * Set once IndexedDB is given up on, until `#unavailableUntil`: every
    * operation fails right away with it, instead of stalling again. For the
@@ -984,7 +1022,7 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
     scope: AsyncStorageNamespaceScope,
     keys: string[],
   ): Promise<void> {
-    return this.#withConnection(async (database) => {
+    return this.#withExistingConnection(undefined, async (database) => {
       const startTime =
         import.meta.env.DEV && this.debugLogger ? getTSDFDebugTimingMs() : null;
       const transaction = database.transaction(
@@ -1049,7 +1087,8 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
   /**
    * Whether the database exists, checked without opening it, since opening
    * creates it. `false` where `indexedDB.databases()` is missing (Firefox
-   * before 126).
+   * before 126): unlike reads, which open the database there, the expiry
+   * sweep of a page that uses no IndexedDB store is skipped.
    */
   async hasStorage(): Promise<boolean> {
     if (this.#getUnavailableError() !== null) return false;
@@ -1062,29 +1101,84 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
       recoveryState,
     );
     if (databaseName === null) return false;
-    // Typed as optional: the DOM types assume every browser has it
-    const factory: { databases?: IDBFactory['databases'] } = indexedDB;
-    if (factory.databases === undefined) return false;
 
-    const databases = await indexedDB.databases();
+    const databaseNames = await listDatabaseNames(databaseName);
+    if (databaseNames === null || databaseNames === 'stalled') return false;
     // Databases left from another generation, e.g. the app cleared
     // `localStorage` and with it the device's recovery state, so nothing
     // else would ever delete them
-    const strayDatabaseNames = databases.flatMap(({ name }) =>
-      name !== undefined &&
-      name !== databaseName &&
-      // Those are deleted already, see `#scheduleAbandonedDatabasesDelete`
-      recoveryState?.p?.includes(name) !== true &&
-      isGenerationDatabaseName(this.databaseName, name)
-        ? [name]
-        : [],
+    const strayDatabaseNames = databaseNames.filter(
+      (name) =>
+        name !== databaseName &&
+        // Those are deleted already, see `#scheduleAbandonedDatabasesDelete`
+        recoveryState?.p?.includes(name) !== true &&
+        isGenerationDatabaseName(this.databaseName, name),
     );
     if (strayDatabaseNames.length > 0) {
       scheduleIdleCleanup(() =>
         deleteAbandonedDatabases(this.databaseName, strayDatabaseNames),
       );
     }
-    return databases.some(({ name }) => name === databaseName);
+    return databaseNames.includes(databaseName);
+  }
+
+  /**
+   * `#withConnection` for an operation that only reads, deletes or updates
+   * existing records, which has nothing to do where the database doesn't
+   * exist: `missingResult` is returned then instead of opening the database,
+   * since opening creates it. A page whose stores don't use IndexedDB (e.g.
+   * all turned off by the store manager's `persistentStorageEnabled`) still
+   * reads through this adapter, for the offline session's protected keys and
+   * the offline queue, and must not create the database for that.
+   */
+  async #withExistingConnection<T>(
+    missingResult: T,
+    run: (database: IDBDatabase) => Promise<T>,
+  ): Promise<T> {
+    if (this.#databaseKnownToExist || this.#isConnecting()) {
+      return this.#withConnection(run);
+    }
+    const exists = await this.#databaseMayExist();
+    // A write of this page may have opened it meanwhile
+    if (!exists && !this.#isConnecting()) return missingResult;
+    // A check that stalled was the operation's first try: IndexedDB is given
+    // up on once the open stalls too, as after two stalled opens
+    return this.#withConnection(run, exists === 'stalled');
+  }
+
+  #isConnecting(): boolean {
+    return this.#databasePromise !== null;
+  }
+
+  /**
+   * Whether the database may exist, checked without opening it, once for
+   * the operations that start together. `true` when that can't be told, so
+   * they open the database as before: where `indexedDB.databases()` is
+   * missing (Firefox before 126), and while IndexedDB is given up on, for
+   * them to fail like the other operations. `'stalled'` when the check
+   * stopped answering.
+   */
+  #databaseMayExist(): Promise<boolean | 'stalled'> {
+    this.#databaseExistenceCheck ??= this.#checkDatabaseExists().finally(() => {
+      this.#databaseExistenceCheck = null;
+    });
+    return this.#databaseExistenceCheck;
+  }
+
+  async #checkDatabaseExists(): Promise<boolean | 'stalled'> {
+    if (this.#getUnavailableError() !== null) return true;
+    const databaseName = getCurrentDatabaseName(
+      this.databaseName,
+      readIndexedDbRecoveryState(this.databaseName),
+    );
+    if (databaseName === null) return true;
+
+    const databaseNames = await listDatabaseNames(databaseName);
+    if (databaseNames === null) return true;
+    if (databaseNames === 'stalled') return databaseNames;
+    const exists = databaseNames.includes(databaseName);
+    if (exists) this.#databaseKnownToExist = true;
+    return exists;
   }
 
   async listKeys(scope: AsyncStorageNamespaceScope): Promise<string[]> {
@@ -1111,7 +1205,7 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
   async listScopesWithKnownRecordKeys(
     sessionKey?: string,
   ): Promise<AsyncStorageDiscoveredScope[]> {
-    return this.#withConnection(async (database) => {
+    return this.#withExistingConnection([], async (database) => {
       const startTime =
         import.meta.env.DEV && this.debugLogger ? getTSDFDebugTimingMs() : null;
       const transaction = database.transaction(
@@ -1190,7 +1284,11 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
       AsyncStorageNamespaceGetResult<TValue, Record<string, unknown>> | null
     >
   > {
-    return this.#withConnection(async (database) => {
+    const noEntries = new Map<
+      string,
+      AsyncStorageNamespaceGetResult<TValue, Record<string, unknown>> | null
+    >();
+    return this.#withExistingConnection(noEntries, async (database) => {
       const startTime =
         import.meta.env.DEV && this.debugLogger ? getTSDFDebugTimingMs() : null;
       const transaction = database.transaction(
@@ -1262,7 +1360,7 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
       order?: AsyncStorageMetadataOrder;
     } = {},
   ): Promise<AsyncStorageEntryMetadata<Record<string, unknown>>[]> {
-    return this.#withConnection(async (database) => {
+    return this.#withExistingConnection([], async (database) => {
       const startTime =
         import.meta.env.DEV && this.debugLogger ? getTSDFDebugTimingMs() : null;
       const order = args.order ?? 'key';
@@ -1374,7 +1472,7 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
   async clearManagedNamespace(
     scope: AsyncStorageNamespaceScope,
   ): Promise<void> {
-    return this.#withConnection(async (database) => {
+    return this.#withExistingConnection(undefined, async (database) => {
       const startTime =
         import.meta.env.DEV && this.debugLogger ? getTSDFDebugTimingMs() : null;
       const transaction = database.transaction(
@@ -1628,7 +1726,14 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
     scope: AsyncStorageNamespaceScope,
     knownRecordKeys_?: string[] | null,
   ): Promise<IndexedDbManagedIndexState> {
-    return this.#withConnection(async (database) => {
+    // As read from a database without the namespace
+    const missingState: IndexedDbManagedIndexState = {
+      entries: new Map(),
+      exists: false,
+      staticPolicy: null,
+      valid: true,
+    };
+    return this.#withExistingConnection(missingState, async (database) => {
       void knownRecordKeys_;
       const transaction = database.transaction(
         [INDEXED_DB_ENTRY_STORE, INDEXED_DB_NAMESPACE_POLICY_STORE],
@@ -1847,7 +1952,7 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
   }
 
   async readProtectedStorageKeys(sessionKey: string): Promise<string[]> {
-    return this.#withConnection(async (database) => {
+    return this.#withExistingConnection([], async (database) => {
       const transaction = database.transaction(
         [INDEXED_DB_ENTRY_STORE, INDEXED_DB_NAMESPACE_POLICY_STORE],
         'readonly',
@@ -1902,7 +2007,7 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
     sessionKey: string,
     protectedKeys: Iterable<string>,
   ): Promise<void> {
-    return this.#withConnection(async (database) => {
+    return this.#withExistingConnection(undefined, async (database) => {
       const nextProtectedKeys = new Set(protectedKeys);
       const entryKeysToProtectByScopeId = new Map<string, Set<string>>();
       for (const ref of nextProtectedKeys) {
@@ -2011,6 +2116,7 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
 
   async __resetForTests(): Promise<void> {
     if (this.#database !== null) this.#dropDatabase(this.#database);
+    this.#databaseKnownToExist = false;
     await deleteDatabase(this.databaseName);
     this.#instrumentation?.reset();
   }
@@ -2059,7 +2165,7 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
     scope: AsyncStorageNamespaceScope,
     key: string,
   ): Promise<IndexedDbEntryRecord | null> {
-    return this.#withConnection(async (database) => {
+    return this.#withExistingConnection(null, async (database) => {
       const transaction = database.transaction(
         INDEXED_DB_ENTRY_STORE,
         'readonly',
@@ -2281,6 +2387,7 @@ class IndexedDbAsyncStorageDriver implements AsyncStorageDriver {
         database.onclose = () => this.#dropDatabase(database);
         database.onversionchange = () => this.#dropDatabase(database);
         this.#database = database;
+        this.#databaseKnownToExist = true;
         resolve(database);
       };
     });

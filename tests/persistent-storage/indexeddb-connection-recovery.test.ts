@@ -309,6 +309,18 @@ function closeApps(): void {
   resetSessionForTests();
 }
 
+/**
+ * The app was used on the device before: a previous page load saved a
+ * document, so the database exists and the next page load opens it right
+ * away for its first reads (they skip a database that doesn't exist).
+ */
+async function loadPreviousPage(): Promise<void> {
+  const previousLoad = createDocumentApp('doc-previous-load', 1);
+  renderHook(() => previousLoad.env.apiStore.useDocument());
+  await flushAllTimers();
+  closeApps();
+}
+
 function editDocument(
   env: ReturnType<typeof createDocumentApp>['env'],
   value: number,
@@ -338,6 +350,16 @@ function freezeStorage() {
     heldTasks.push(task);
     return 0;
   });
+  // fake-indexeddb answers the list of databases right away, without a task
+  const listDatabases = indexedDB.databases.bind(indexedDB);
+  const listDatabasesSpy = vi.spyOn(indexedDB, 'databases').mockImplementation(
+    () =>
+      new Promise((resolve, reject) => {
+        heldTasks.push(() => {
+          listDatabases().then(resolve, reject);
+        });
+      }),
+  );
 
   return {
     /** Lets the backend do one more piece of work. */
@@ -349,6 +371,7 @@ function freezeStorage() {
     /** The backend answers again, starting with what it was holding back. */
     resume(): void {
       vi.unstubAllGlobals();
+      listDatabasesSpy.mockRestore();
       for (const task of heldTasks.splice(0)) {
         task();
       }
@@ -356,6 +379,7 @@ function freezeStorage() {
     /** New work is answered again; what was asked while frozen is lost. */
     recoverLosingPendingWork(): void {
       vi.unstubAllGlobals();
+      listDatabasesSpy.mockRestore();
     },
   };
 }
@@ -425,6 +449,7 @@ afterEach(async () => {
 
 describe('opening the database', () => {
   test('a failed open is not remembered: the app is told once and later saves work', async () => {
+    await loadPreviousPage();
     // The first operation finds the IndexedDB backend broken, including the
     // immediate second attempt the adapter makes on its own.
     openDatabase
@@ -449,7 +474,10 @@ describe('opening the database', () => {
     // The backend works again: nothing kept the earlier failure around, so the
     // fetched document was saved without a page reload.
     expect(await readPersistedEntries()).toMatchInlineSnapshot(
-      `doc-open-fails/d: { value: 5 }`,
+      `
+      doc-open-fails/d: { value: 5 }
+      doc-previous-load/d: { value: 1 }
+    `,
     );
   });
 
@@ -1009,6 +1037,7 @@ describe('queued offline mutations', () => {
   test('a mutation queued right after the connection was lost is still queued after a reload', async () => {
     network.setOffline();
 
+    await loadPreviousPage();
     const { env } = createOfflineDocumentApp('doc-offline-recovered', 'loaded');
     await flushAllTimers();
 
@@ -1046,6 +1075,7 @@ describe('queued offline mutations', () => {
   test('a change that cannot be stored on the device is flagged as only in memory until the page reloads', async () => {
     network.setOffline();
 
+    await loadPreviousPage();
     const app = createOfflineDocumentApp('doc-offline-unsaved', 'loaded');
     const { env } = app;
     await flushAllTimers();
@@ -1089,6 +1119,7 @@ describe('queued offline mutations', () => {
   test('a mutation whose queue write failed is still sent when the network comes back before a reload, which clears the warning', async () => {
     network.setOffline();
 
+    await loadPreviousPage();
     const app = createOfflineDocumentApp('doc-offline-replayed', 'loaded');
     const { env } = app;
     await flushAllTimers();
@@ -1119,6 +1150,7 @@ describe('queued offline mutations', () => {
   test('a change only kept in memory is stored once a later write works again, and survives a reload', async () => {
     network.setOffline();
 
+    await loadPreviousPage();
     const app = createOfflineDocumentApp('doc-offline-stored-later', 'loaded');
     const { env } = app;
     await flushAllTimers();

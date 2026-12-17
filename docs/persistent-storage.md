@@ -167,6 +167,7 @@ persistentStorage: {
 - Alternative built-in async adapter for browsers where IndexedDB is preferred.
 - Stores one logical row per entry and uses native indexes for recency ordering, group lookups, and protected-key scans.
 - Hydration is asynchronous, and can be triggered explicitly with preload APIs.
+- Only a write creates the database. Reads (restores, the offline queue and its protected entries, expiry) of an origin without it find nothing instead of creating it, so a page whose IndexedDB stores are all turned off (e.g. by the store manager's `persistentStorageEnabled`) never creates it. Browsers without `indexedDB.databases()` (Firefox before 126) can't tell, and open it as before.
 
 Use `createIndexedDbPersistentStorage({ databaseName })` from `tsdf/indexed-db-storage` when an app needs an isolated IndexedDB database.
 
