@@ -1,7 +1,10 @@
 import { filterAndMap } from '@ls-stack/utils/arrayUtils';
 import type { ValidPayload } from '../utils/storeShared';
 import type { IdleCleanupContext } from './scheduleIdleCleanup';
-import type { AsyncStorageNamespaceCommitConditionalRemove } from './types';
+import type {
+  AsyncStorageNamespaceCommitConditionalRemove,
+  PersistentStorageStoreInfo,
+} from './types';
 
 const MAINTENANCE_SORT_CHUNK_SIZE = 100;
 const MAINTENANCE_LOOP_CHUNK_SIZE = 25;
@@ -165,15 +168,21 @@ export function createTimedKeySet(): {
 
 /**
  * Session key used by a store's persistence: `false`, like a session that is
- * not ready, while the store's `persistentStorage.enabled` returns `false`.
+ * not ready, while the store's `persistentStorage.enabled` or the store
+ * manager's `persistentStorageEnabled` returns `false`.
  */
 export function getPersistenceSessionKeyGetter(
   getSessionKey: () => string | false,
   enabled: (() => boolean) | undefined,
+  managerEnabled: ((store: PersistentStorageStoreInfo) => boolean) | undefined,
+  store: PersistentStorageStoreInfo,
 ): () => string | false {
-  if (!enabled) return getSessionKey;
+  if (!enabled && !managerEnabled) return getSessionKey;
 
-  return () => (enabled() ? getSessionKey() : false);
+  return () =>
+    (enabled?.() ?? true) && (managerEnabled?.(store) ?? true)
+      ? getSessionKey()
+      : false;
 }
 
 export function createShouldIgnoreItemPredicate<

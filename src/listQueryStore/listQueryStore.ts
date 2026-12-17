@@ -1675,6 +1675,8 @@ export function createListQueryStore<
         getSessionKey: getPersistenceSessionKeyGetter(
           getSessionKeyForRuntime,
           persistentStorageConfig.enabled,
+          storeManager.persistentStorageEnabled,
+          { id, adapter: persistentStorageConfig.adapter },
         ),
         storeName: id,
       })

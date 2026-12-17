@@ -109,6 +109,7 @@ export type {
   ConvertedPersistentStorageDataSchema,
   PersistentStorageBaseConfig,
   PersistentStoragePreloadResult,
+  PersistentStorageStoreInfo,
   DocumentPersistentStorageConfig,
   CollectionPersistentStorageConfig,
   ListQueryPersistentStorageConfig,

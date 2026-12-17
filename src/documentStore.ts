@@ -799,6 +799,8 @@ export function createDocumentStore<
         getSessionKey: getPersistenceSessionKeyGetter(
           getSessionKeyForRuntime,
           persistentStorageConfig.enabled,
+          storeManager.persistentStorageEnabled,
+          { id, adapter: persistentStorageConfig.adapter },
         ),
         storeName: id,
       })

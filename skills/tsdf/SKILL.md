@@ -42,6 +42,7 @@ const storeManager = createStoreManager({
   revalidateOnWindowFocus: true, // optional default for attached stores
   onMutationError: (err) => log(err), // optional global mutation fallback
   onPersistentStorageError: (err) => log(err), // optional global persistence fallback
+  persistentStorageEnabled: ({ id }) => true, // optional; store-level `enabled` for every store in one place, e.g. an allowlist on public pages
   debugLogger: false, // true/function: verbose dev-only tab sync + persistence logs
   logger: true, // optional; true/function/false for low-volume production-safe logs
   offlineSession: undefined, // optional; required for offline queueing

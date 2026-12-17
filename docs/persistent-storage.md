@@ -432,6 +432,21 @@ fetched while it was disabled. Switch it at session boundaries, together with
 a store `reset()` when the data in memory must not be saved under the new
 session.
 
+To decide for every store in one place, use the store manager's
+`persistentStorageEnabled`. It receives each store's `id` and `adapter`, works
+like `enabled`, and both must allow persistence. For example, to persist only
+a few stores on public pages, including none of the stores added later:
+
+```ts
+const publicPersistedStores = new Set(['user', 'org-data']);
+
+const storeManager = createStoreManager({
+  // ...
+  persistentStorageEnabled: ({ id }) =>
+    !auth.isPublicSession || publicPersistedStores.has(id),
+});
+```
+
 ## Clearing stored data
 
 - `clearSessionStorage(sessionKey, adapter)`:

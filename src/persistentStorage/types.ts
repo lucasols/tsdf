@@ -321,9 +321,6 @@ export type AsyncStorageAdapter = {
   resetForTests?(): void;
 };
 
-/** Injected persistent storage adapter. */
-export type StorageAdapter = 'local-sync' | AsyncStorageAdapter;
-
 // --- Schema Types ---
 
 /** Standard Schema v1 (zod, valibot, arktype, etc.). */
@@ -380,6 +377,20 @@ export type PersistentStoragePreloadResult<
 
 export type PersistentStorageErrorHandler = (error: unknown) => void;
 
+/** Injected persistent storage adapter. */
+export type StorageAdapter = 'local-sync' | AsyncStorageAdapter;
+
+/**
+ * A store with persistent storage, as the store manager's
+ * `persistentStorageEnabled` receives it.
+ */
+export type PersistentStorageStoreInfo = {
+  /** The store's id, which also names its persisted data. */
+  readonly id: string;
+  /** The adapter the store persists its data with. */
+  readonly adapter: StorageAdapter;
+};
+
 /** Base config shared by all store types. */
 export type PersistentStorageBaseConfig<TFinal, TStorage = unknown> = {
   /** Unique storage namespace used internally for this store's persisted entries. Must not contain `.`. */
@@ -417,6 +428,9 @@ type StorePersistentStorageBaseConfig<TFinal, TStorage = unknown> = Omit<
    * like while the session key is not ready. Data saved before stays in
    * storage, and the offline queue is not affected. Defaults to always
    * enabled.
+   *
+   * The store manager's `persistentStorageEnabled` does the same for every
+   * store in one place: both must allow persistence.
    */
   enabled?: () => boolean;
 };
