@@ -292,35 +292,6 @@ export type AsyncStorageNamespaceHandle<
   clear(): Promise<void>;
 };
 
-/** Managed async adapter consumed by TSDF persistence internals. */
-export type AsyncStorageAdapter = {
-  /** Adapter mode marker used by persistence internals to pick async behavior. */
-  kind: 'async';
-  /** Mutable debug logger used by concrete adapters to emit operation timings. */
-  debugLogger?: TSDFDebugLogger;
-  /** Mutable logger used for low-volume production signals. */
-  logger?: TSDFDebugLogger;
-  /** Open a logical namespace with managed batching and touch guarantees. */
-  openNamespace<
-    TValue,
-    TCustomMetadata extends Record<string, unknown> = Record<string, unknown>,
-  >(
-    scope: AsyncStorageNamespaceScope,
-  ): AsyncStorageNamespaceHandle<TValue, TCustomMetadata>;
-  /** Reconstruct offline-protected entry refs for a session from persisted metadata. */
-  readProtectedStorageKeys(sessionKey: string): Promise<Set<string>>;
-  /** Eagerly sync offline protection changes into persisted metadata for already-cached entries. */
-  syncSessionProtectedKeys(
-    sessionKey: string,
-    protectedKeys: Iterable<string>,
-    previousProtectedKeys?: Iterable<string>,
-  ): Promise<void>;
-  /** Remove all namespaces for a session key. */
-  clearSession(sessionKey: string): Promise<void>;
-  /** Test-only reset hook used by TSDF internals. */
-  resetForTests?(): void;
-};
-
 // --- Schema Types ---
 
 /** Standard Schema v1 (zod, valibot, arktype, etc.). */
@@ -376,6 +347,35 @@ export type PersistentStoragePreloadResult<
 // --- Config Types ---
 
 export type PersistentStorageErrorHandler = (error: unknown) => void;
+
+/** Managed async adapter consumed by TSDF persistence internals. */
+export type AsyncStorageAdapter = {
+  /** Adapter mode marker used by persistence internals to pick async behavior. */
+  kind: 'async';
+  /** Mutable debug logger used by concrete adapters to emit operation timings. */
+  debugLogger?: TSDFDebugLogger;
+  /** Mutable logger used for low-volume production signals. */
+  logger?: TSDFDebugLogger;
+  /** Open a logical namespace with managed batching and touch guarantees. */
+  openNamespace<
+    TValue,
+    TCustomMetadata extends Record<string, unknown> = Record<string, unknown>,
+  >(
+    scope: AsyncStorageNamespaceScope,
+  ): AsyncStorageNamespaceHandle<TValue, TCustomMetadata>;
+  /** Reconstruct offline-protected entry refs for a session from persisted metadata. */
+  readProtectedStorageKeys(sessionKey: string): Promise<Set<string>>;
+  /** Eagerly sync offline protection changes into persisted metadata for already-cached entries. */
+  syncSessionProtectedKeys(
+    sessionKey: string,
+    protectedKeys: Iterable<string>,
+    previousProtectedKeys?: Iterable<string>,
+  ): Promise<void>;
+  /** Remove all namespaces for a session key. */
+  clearSession(sessionKey: string): Promise<void>;
+  /** Test-only reset hook used by TSDF internals. */
+  resetForTests?(): void;
+};
 
 /** Injected persistent storage adapter. */
 export type StorageAdapter = 'local-sync' | AsyncStorageAdapter;
