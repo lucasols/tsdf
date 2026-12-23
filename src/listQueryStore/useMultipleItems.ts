@@ -4,16 +4,10 @@ import { useDebouncedValue } from '@ls-stack/react-utils/useDebouncedValue';
 import { deepEqual } from '@ls-stack/utils/deepEqual';
 import { __LEGIT_CAST__ } from '@ls-stack/utils/saferTyping';
 import { type Emitter } from 'evtmitter';
-import {
-  useCallback,
-  useContext,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-} from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo } from 'react';
 import { Store } from 't-state';
 import { useRegisterActiveKeys } from '../cacheLimits/useRegisterActiveKeys';
-import { IsOffScreenContext } from '../isOffScreenContext';
+import { useDefaultIsOffScreen } from '../isOffScreenContext';
 import {
   createOfflineEntityLookup,
   filterActiveOfflineOverlays,
@@ -156,7 +150,7 @@ export function useMultipleItems<
   >,
   isOfflineMode: boolean,
 ): readonly TSFDUseListItemReturn<Selected, ItemPayload, QueryMetadata>[] {
-  const isOffScreenFromContext = useContext(IsOffScreenContext);
+  const defaultIsOffScreen = useDefaultIsOffScreen(items, allItemsIsOffScreen);
 
   type State = TSFDListQueryState<ItemState, QueryPayload, ItemPayload>;
 
@@ -199,10 +193,7 @@ export function useMultipleItems<
           itemProps.showPartialAsRefetching ??
           allItemsShowPartialAsRefetching ??
           false,
-        isOffScreen:
-          itemProps.isOffScreen ??
-          allItemsIsOffScreen ??
-          isOffScreenFromContext,
+        isOffScreen: itemProps.isOffScreen ?? defaultIsOffScreen,
         queryMetadata: itemProps.queryMetadata,
       };
     });
@@ -211,12 +202,11 @@ export function useMultipleItems<
     getItemKey,
     allItemsDisableRefetches,
     allItemsDisableRefetchOnMount,
-    allItemsIsOffScreen,
     allItemsReturnIdleStatus,
     allItemsReturnRefetchingStatus,
     allItemsShowPartialAsRefetching,
     globalDisableRefetchOnMount,
-    isOffScreenFromContext,
+    defaultIsOffScreen,
   ]);
 
   const activeItemKeys = useMemo(() => {

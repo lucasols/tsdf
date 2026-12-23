@@ -5,16 +5,10 @@ import { filterAndMap } from '@ls-stack/utils/arrayUtils';
 import { deepEqual } from '@ls-stack/utils/deepEqual';
 import { __LEGIT_CAST__ } from '@ls-stack/utils/saferTyping';
 import { type Emitter } from 'evtmitter';
-import {
-  useCallback,
-  useContext,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-} from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo } from 'react';
 import { Store } from 't-state';
 import { useRegisterActiveKeys } from '../cacheLimits/useRegisterActiveKeys';
-import { IsOffScreenContext } from '../isOffScreenContext';
+import { useDefaultIsOffScreen } from '../isOffScreenContext';
 import {
   createOfflineEntityLookup,
   filterActiveOfflineOverlays,
@@ -228,7 +222,10 @@ export function useMultipleListQueries<
   QueryPayload,
   QueryMetadata
 >[] {
-  const isOffScreenFromContext = useContext(IsOffScreenContext);
+  const defaultIsOffScreen = useDefaultIsOffScreen(
+    queries,
+    allItemsIsOffScreen,
+  );
 
   type State = TSFDListQueryState<ItemState, QueryPayload, ItemPayload>;
 
@@ -280,10 +277,7 @@ export function useMultipleListQueries<
           allItemsShowPartialAsRefetching ??
           false,
         omitPayload: queryProps.omitPayload ?? allItemsOmitPayload ?? false,
-        isOffScreen:
-          queryProps.isOffScreen ??
-          allItemsIsOffScreen ??
-          isOffScreenFromContext,
+        isOffScreen: queryProps.isOffScreen ?? defaultIsOffScreen,
         loadSize,
         queryMetadata: queryProps.queryMetadata,
       };
@@ -293,14 +287,13 @@ export function useMultipleListQueries<
     getQueryKey,
     allItemsDisableRefetches,
     allItemsDisableRefetchOnMount,
-    allItemsIsOffScreen,
     allItemsLoadSize,
     allItemsOmitPayload,
     allItemsReturnIdleStatus,
     allItemsReturnRefetchingStatus,
     allItemsShowPartialAsRefetching,
     globalDisableRefetchOnMount,
-    isOffScreenFromContext,
+    defaultIsOffScreen,
   ]);
 
   const activeQueryKeys = useMemo(() => {
