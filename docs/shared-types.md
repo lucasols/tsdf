@@ -146,7 +146,7 @@ When `IsOffScreenContext` is `true`:
 
 - Hooks don't trigger fetches
 - Hooks don't respond to invalidation events
-- Individual hooks can override via their `isOffScreen` prop
+- Individual hooks can override via their `isOffScreen` prop. Hooks with an explicit value don't subscribe to the context, so they don't re-render when it changes
 
 ## fetchTypePriority
 

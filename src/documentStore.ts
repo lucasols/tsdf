@@ -11,7 +11,7 @@ import {
 } from '@ls-stack/utils/saferTyping';
 import { evtmitter, type Emitter } from 'evtmitter';
 import { klona } from 'klona/json';
-import { useCallback, useContext, useEffect, useMemo } from 'react';
+import { use, useCallback, useEffect, useMemo } from 'react';
 import { Result, type Result as ResultType } from 't-result';
 import { Store, useSubscribeToStore } from 't-state';
 import { useListItem as useListItemBase } from './hooks/useListItem';
@@ -1775,8 +1775,8 @@ export function createDocumentStore<
     const offlineOverlay = offlineOverlayStore.useSelector(
       offlineOverlaySelector,
     );
-    const isOffScreenFromContext = useContext(IsOffScreenContext);
-    const disabled = disabledProp ?? isOffScreenProp ?? isOffScreenFromContext;
+    // `use` only runs, and subscribes to the context, without explicit options
+    const disabled = disabledProp ?? isOffScreenProp ?? use(IsOffScreenContext);
     const returnIdleStatus = returnIdleStatusProp ?? !!disabled;
     const storeStateSelector = useCallback(
       (state: DocumentStoreState<State>): TSDFUseDocumentReturn<Selected> => {

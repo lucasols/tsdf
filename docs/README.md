@@ -2,6 +2,8 @@
 
 TSDF (TypeScript Data Fetching) is a data fetching and caching library for React, built on [t-state](https://github.com/lucasols/t-state). It manages server data with automatic fetching, caching, invalidation, optimistic updates, and real-time update support.
 
+TSDF requires React 19.
+
 ## Store Types
 
 TSDF provides three store types for different data patterns:

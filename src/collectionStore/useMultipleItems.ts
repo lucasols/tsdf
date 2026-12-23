@@ -4,16 +4,10 @@ import { useDebouncedValue } from '@ls-stack/react-utils/useDebouncedValue';
 import { deepEqual } from '@ls-stack/utils/deepEqual';
 import { __LEGIT_CAST__ } from '@ls-stack/utils/saferTyping';
 import { type Emitter } from 'evtmitter';
-import {
-  useCallback,
-  useContext,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-} from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo } from 'react';
 import { Store } from 't-state';
 import { useRegisterActiveKeys } from '../cacheLimits/useRegisterActiveKeys';
-import { IsOffScreenContext } from '../isOffScreenContext';
+import { useDefaultIsOffScreen } from '../isOffScreenContext';
 import {
   createOfflineEntityLookup,
   filterActiveOfflineOverlays,
@@ -117,7 +111,7 @@ export function useMultipleItems<
   ItemPayload,
   QueryMetadata
 >[] {
-  const isOffScreenFromContext = useContext(IsOffScreenContext);
+  const defaultIsOffScreen = useDefaultIsOffScreen(items, allItemsIsOffScreen);
 
   type CollectionState = TSFDCollectionState<ItemState, ItemPayload>;
 
@@ -151,21 +145,19 @@ export function useMultipleItems<
         allItemsReturnRefetchingStatus ??
         false,
       omitPayload: queryProps.omitPayload ?? allItemsOmitPayload ?? false,
-      isOffScreen:
-        queryProps.isOffScreen ?? allItemsIsOffScreen ?? isOffScreenFromContext,
+      isOffScreen: queryProps.isOffScreen ?? defaultIsOffScreen,
       queryMetadata: queryProps.queryMetadata,
     }));
   }, [
     items,
     allItemsDisableRefetches,
     allItemsDisableRefetchOnMount,
-    allItemsIsOffScreen,
     allItemsOmitPayload,
     allItemsReturnIdleStatus,
     allItemsReturnRefetchingStatus,
     getItemKey,
     globalDisableRefetchOnMount,
-    isOffScreenFromContext,
+    defaultIsOffScreen,
   ]);
 
   const activeItemKeys = useMemo(() => {
